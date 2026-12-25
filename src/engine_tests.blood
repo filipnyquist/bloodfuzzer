@@ -1,0 +1,179 @@
+namespace bloodfuzzer;
+
+priv struct FakeEntry {
+    suffix: str,
+    status: u16,
+    body: str,
+    fail_message: str,
+    cancelled: bool,
+}
+
+priv fn fake_state_new() -> std.sync.Mutex<Vec<str>> {
+    std.sync.Mutex.new<Vec<str>>([])
+}
+
+priv fn fake_record(state: std.sync.Mutex<Vec<str>>, url: str) {
+    state.with { mut v => { v.push(url.clone()) } }
+}
+
+priv shareable service FakeCtrl {
+    fn requests() -> Vec<str>;
+}
+
+priv layer FakeTransport(script: Vec<FakeEntry>): http_types.Transport, FakeCtrl {
+    let state: std.sync.Mutex<Vec<str>> = fake_state_new()
+    fn send(req: http_types.Request) -> http_types.Response fails { http_types.TransportError } {
+        fake_record(state, req.url.clone())
+        let idx: u64 = script.len()
+        for i in 0..script.len() {
+            if req.url.ends_with(script[i].suffix) {
+                idx = i
+                break
+            }
+        }
+        if idx >= script.len() {
+            fail http_types.TransportError { message: "no fake route for ${req.url}", cancelled: false }
+        }
+        let e: FakeEntry = script[idx]
+        if e.fail_message.len() > 0u64 {
+            fail http_types.TransportError { message: e.fail_message.clone(), cancelled: e.cancelled }
+        }
+        http_types.Response {
+            status: e.status,
+            content_type: "",
+            redirect_location: "",
+            body: std.bytes.of_str(e.body),
+        }
+    }
+    fn requests() -> Vec<str> {
+        state.with { v => v.clone() }
+    }
+}
+
+priv fn engine_write_list(dir_path: str, content: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join(dir_path.clone(), "words.txt")
+    std.sys.Fs.write(path.clone(), std.bytes.of_str(content))?
+    path
+}
+
+test "runs every input once in order with matching, filtering, and errors" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-eng1")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = engine_write_list(std.r#test.TempDir.path(dir), "alpha\nsite-404\nmissing\nforbidden\n")?
+        let script: Vec<FakeEntry> = [
+            FakeEntry { suffix: "/alpha", status: 200u16, body: "ok", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/site-404", status: 404u16, body: "nope", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/missing", status: 0u16, body: "", fail_message: "connect", cancelled: false },
+            FakeEntry { suffix: "/forbidden", status: 403u16, body: "no", fail_message: "", cancelled: false },
+        ]
+        let m = rules.MatcherSet { status: Option.Some(rules.RangeSpec.parse("200-299")?) }
+        let f = rules.FilterSet { status: Option.Some(rules.RangeSpec.parse("403")?) }
+        let tpl = template.RequestTemplate {
+            method: "GET",
+            url_template: "http://example.com/FUZZ",
+            headers: [],
+            body_template: "",
+            keyword: "FUZZ",
+        }
+        let events: Vec<engine.RunEvent> = []
+        let cfg = engine.EngineConfig { threads: 4u64, batch_size: 2u64 }
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { rules.Rules.Fixed(m, f, rules.SetMode.Or, rules.SetMode.Or), pacer.Pacer.Immediate } {
+                let stats = scope {
+                    let tok = std.tasks.scope_token()
+                    engine.run(path.clone(), tpl, cfg, tok, |ev: engine.RunEvent| -> bool { events.push(ev.clone()); true })?
+                }
+                assert stats.requests == 4u64
+                assert stats.matches == 1u64
+                assert stats.filtered == 2u64
+                assert stats.errors == 1u64
+                assert FakeCtrl.requests().len() == 4u64
+                assert events.len() == 2u64
+                match events[0] {
+                    engine.RunEvent.Result { row } => {
+                        assert row.input == "alpha"
+                        assert row.position == 0u64
+                        assert row.url == "http://example.com/alpha"
+                        assert row.status == 200u16
+                        assert row.length == 2u64
+                        assert row.words == 1u64
+                        assert row.lines == 1u64
+                    },
+                    engine.RunEvent.Error { .. } => assert false,
+                }
+                match events[1] {
+                    engine.RunEvent.Error { err } => {
+                        assert err.input == "missing"
+                        assert err.url == "http://example.com/missing"
+                        assert err.message == "connect"
+                    },
+                    engine.RunEvent.Result { .. } => assert false,
+                }
+            }
+        }
+    }
+}
+
+test "pre-cancelled token sends zero requests" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-eng2")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = engine_write_list(std.r#test.TempDir.path(dir), "a\nb\n")?
+        let script: Vec<FakeEntry> = [FakeEntry { suffix: "/a", status: 200u16, body: "x", fail_message: "", cancelled: false }]
+        let m = rules.MatcherSet { status: Option.Some(rules.RangeSpec.parse("200-299")?) }
+        let f = rules.FilterSet {}
+        let tpl = template.RequestTemplate { method: "GET", url_template: "http://example.com/FUZZ", headers: [], body_template: "", keyword: "FUZZ" }
+        let events: Vec<engine.RunEvent> = []
+        let cfg = engine.EngineConfig { threads: 2u64, batch_size: 2u64 }
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { rules.Rules.Fixed(m, f, rules.SetMode.Or, rules.SetMode.Or), pacer.Pacer.Immediate } {
+                let stats = scope {
+                    let tok = std.tasks.scope_token()
+                    tok.cancel()
+                    engine.run(path.clone(), tpl, cfg, tok, |ev: engine.RunEvent| -> bool { events.push(ev.clone()); true })?
+                }
+                assert stats.requests == 0u64 && stats.matches == 0u64 && stats.errors == 0u64
+                assert FakeCtrl.requests().len() == 0u64
+                assert events.len() == 0u64
+            }
+        }
+    }
+}
+
+test "callback false stops before the next batch" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-eng3")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = engine_write_list(std.r#test.TempDir.path(dir), "1\n2\n3\n4\n5\n")?
+        let script: Vec<FakeEntry> = [
+            FakeEntry { suffix: "/1", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/2", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/3", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/4", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/5", status: 200u16, body: "x", fail_message: "", cancelled: false },
+        ]
+        let m = rules.MatcherSet { status: Option.Some(rules.RangeSpec.parse("200-299")?) }
+        let f = rules.FilterSet {}
+        let tpl = template.RequestTemplate { method: "GET", url_template: "http://example.com/FUZZ", headers: [], body_template: "", keyword: "FUZZ" }
+        let events: Vec<engine.RunEvent> = []
+        let cfg = engine.EngineConfig { threads: 2u64, batch_size: 2u64 }
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { rules.Rules.Fixed(m, f, rules.SetMode.Or, rules.SetMode.Or), pacer.Pacer.Immediate } {
+                let stats = scope {
+                    let tok = std.tasks.scope_token()
+                    engine.run(path.clone(), tpl, cfg, tok, |ev: engine.RunEvent| -> bool { events.push(ev.clone()); false })?
+                }
+                assert stats.requests == 2u64
+                assert FakeCtrl.requests().len() == 2u64
+                assert events.len() == 1u64
+            }
+        }
+    }
+}
+
+test "batch_size_for clamps" {
+    assert engine.batch_size_for(1u64) == 64u64
+    assert engine.batch_size_for(40u64) == 160u64
+    assert engine.batch_size_for(2000u64) == 4096u64
+}

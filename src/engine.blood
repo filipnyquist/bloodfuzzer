@@ -1,0 +1,194 @@
+/// Bounded batch fuzzing engine over the transport, pacer, and rules services.
+namespace bloodfuzzer.engine;
+
+/// One matched response row.
+pub struct ResultRow {
+    pub input: str,
+    pub position: u64,
+    pub url: str,
+    pub status: u16,
+    pub length: u64,
+    pub words: u64,
+    pub lines: u64,
+    pub content_type: str,
+    pub redirect_location: str,
+    pub duration_ns: u64,
+}
+
+/// One request error.
+pub struct RunError {
+    pub input: str,
+    pub url: str,
+    pub message: str,
+}
+
+/// Events emitted to the caller in batch/input order.
+pub enum RunEvent {
+    Result { row: ResultRow },
+    Error { err: RunError },
+}
+
+/// Run counters.
+pub struct Stats {
+    pub requests: u64,
+    pub matches: u64,
+    pub filtered: u64,
+    pub errors: u64,
+    pub elapsed_ms: u64,
+}
+
+/// Runtime knobs for the engine.
+pub struct EngineConfig {
+    pub threads: u64,
+    pub batch_size: u64,
+}
+
+/// Batch size clamp: max(64, threads * 4), capped at 4096.
+pub fn batch_size_for(threads: u64) -> u64 {
+    let scaled: u64 = if threads > 1_024u64 { 4_096u64 } else { threads * 4u64 }
+    if scaled < 64u64 { 64u64 } else if scaled > 4_096u64 { 4_096u64 } else { scaled }
+}
+
+priv enum Outcome {
+    Matched { row: ResultRow },
+    Filtered,
+    Error { err: RunError },
+    Cancelled,
+}
+
+priv fn run_one(
+    tpl: bloodfuzzer.template.RequestTemplate,
+    input: str,
+    position: u64,
+    cancel: std.tasks.CancelToken,
+) -> Outcome needs { std.sys.Clock, std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer, bloodfuzzer.rules.Rules } {
+    if cancel.is_cancelled() {
+        return Outcome.Cancelled
+    }
+    try {
+        bloodfuzzer.pacer.Pacer.acquire()?
+    } catch {
+        std.tasks.Cancelled { .. } => return Outcome.Cancelled,
+    }
+    if cancel.is_cancelled() {
+        return Outcome.Cancelled
+    }
+    let req: bloodfuzzer.http_types.Request = tpl.render(input.clone())
+    let url: str = req.url.clone()
+    let timer: std.time.Timer = std.time.Timer.start()
+    let sent: Result<bloodfuzzer.http_types.Response, bloodfuzzer.http_types.TransportError> = try {
+        std.Result.Ok(bloodfuzzer.http_types.Transport.send(req)?)
+    } catch {
+        e => std.Result.Err(e),
+    }
+    let duration_ns: u64 = timer.elapsed_ns()
+    match sent {
+        std.Result.Err { error } => {
+            if error.cancelled {
+                Outcome.Cancelled
+            } else {
+                Outcome.Error {
+                    err: RunError {
+                        input: input.clone(),
+                        url,
+                        message: error.message,
+                    },
+                }
+            }
+        },
+        std.Result.Ok { value } => {
+            let body: [u8] = value.body.view_of()
+            let length: u64 = body.len()
+            let words: u64 = bloodfuzzer.metrics.count_words(body)
+            let lines: u64 = bloodfuzzer.metrics.count_lines(body)
+            let decision: bloodfuzzer.rules.Decision = bloodfuzzer.rules.Rules.decide(value.status, length, words, lines)
+            if decision is bloodfuzzer.rules.Decision.Filtered {
+                return Outcome.Filtered
+            }
+            Outcome.Matched {
+                row: ResultRow {
+                    input: input.clone(),
+                    position,
+                    url,
+                    status: value.status,
+                    length,
+                    words,
+                    lines,
+                    content_type: value.content_type,
+                    redirect_location: value.redirect_location,
+                    duration_ns,
+                },
+            }
+        },
+    }
+}
+
+/// Runs the wordlist at `path` through the engine, emitting events to `on_event`.
+/// The callback returns false to stop after the current batch. A cancelled `cancel` token stops
+/// the run and suppresses further batches.
+pub fn run(
+    path: str,
+    tpl: bloodfuzzer.template.RequestTemplate,
+    cfg: EngineConfig,
+    cancel: std.tasks.CancelToken,
+    on_event: |RunEvent| -> bool from {},
+) -> Stats needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer, bloodfuzzer.rules.Rules } fails { std.sys.IoError } {
+    let timer: std.time.Timer = std.time.Timer.start()
+    let stats: Stats = Stats { requests: 0u64, matches: 0u64, filtered: 0u64, errors: 0u64, elapsed_ms: 0u64 }
+    let next_position: u64 = 0u64
+    let stop: bool = false
+    let _ = bloodfuzzer.wordlist.for_each_batch(path, cfg.batch_size, |batch: Vec<str>| -> bool {
+        if stop || cancel.is_cancelled() {
+            stop = true
+            return false
+        }
+        let n: u64 = batch.len()
+        if n == 0u64 {
+            return true
+        }
+        let base: u64 = next_position
+        next_position = base + n
+        let workers: u64 = if cfg.threads < n { cfg.threads } else { n }
+        let outcomes: Vec<Outcome> = std.tasks.for_n_bounded<Outcome>(n, workers, |i: u64| -> Outcome {
+            run_one(tpl, batch[i].clone(), base + i, cancel)
+        })
+        let emit: bool = true
+        let cancelled_any: bool = false
+        for o in outcomes {
+            match o {
+                Outcome.Cancelled => {
+                    cancelled_any = true
+                },
+                Outcome.Filtered => {
+                    stats.requests += 1u64
+                    stats.filtered += 1u64
+                },
+                Outcome.Error { err } => {
+                    stats.requests += 1u64
+                    stats.errors += 1u64
+                    if emit {
+                        if !on_event(RunEvent.Error { err: err.clone() }) {
+                            emit = false
+                        }
+                    }
+                },
+                Outcome.Matched { row } => {
+                    stats.requests += 1u64
+                    stats.matches += 1u64
+                    if emit {
+                        if !on_event(RunEvent.Result { row: row.clone() }) {
+                            emit = false
+                        }
+                    }
+                },
+            }
+        }
+        if !emit || cancelled_any || cancel.is_cancelled() {
+            stop = true
+            return false
+        }
+        true
+    })?
+    stats.elapsed_ms = timer.elapsed_ms()
+    stats
+}
