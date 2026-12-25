@@ -120,13 +120,15 @@ keyword in the URL, `-d` body, and `-H` values; values are not percent-encoded
 in v1 (`a/b` becomes a nested path, `?`/`#` affect URL structure; encoders are
 a later milestone). `-b` sets `Cookie`. If `-d` is present and no
 `Content-Type` header was given, set `application/x-www-form-urlencoded`.
-URL must include an `http://` or `https://` scheme.
+URL must start with an `http://` or `https://` scheme (case-insensitive) and have a non-empty host.
 
 Requests carry only the user's `-H` headers, `-b` cookie, the automatic
-`Content-Type` above, and framing headers `pkg/http` adds (Host,
-Content-Length, Connection, etc.). No synthetic User-Agent, Accept, or
-Accept-Encoding is injected in v1. Custom request control is exactly `-H`,
-`-b`, `-X`, and `-d`.
+`Content-Type` above, and headers `pkg/http` itself writes: Host,
+Content-Length/Transfer-Encoding, Connection, and its defaults
+`User-Agent: blood` and `Accept: */*` unless the user overrides them via
+`-H`. No `Accept-Encoding` is sent. `Host`, `Content-Length`, and
+`Transfer-Encoding` cannot be set via `-H` (config error). Custom request
+control is exactly `-H`, `-b`, `-X`, and `-d`.
 
 ## Request and response semantics
 
@@ -156,13 +158,16 @@ Accept-Encoding is injected in v1. Custom request control is exactly `-H`,
 ## Engine
 
 - Wordlist is streamed in chunks from the file; lines split on `\n`, trailing
-  `\r` stripped, empty lines skipped. Empty/malformed files fail clearly.
-  UTF-8 input assumed; malformed lines are reported and skipped.
+  `\r` stripped, empty lines skipped. An empty file or one with no valid
+  lines fails clearly (nonzero exit). Malformed UTF-8 lines are skipped and
+  reported as a stderr warning even in silent mode.
 - A streaming reader feeds bounded batches of wordlist lines (batch size
   `clamp(threads * 4, 64, 4096)`) so memory stays flat on large wordlists.
   Each batch runs through `std.tasks.for_n_bounded` with concurrency
-  `min(threads, batch.len())`; workers acquire a rate slot, build and send the
-  request, evaluate metrics/matchers/filters, and return outcomes.
+  `min(threads, batch.len(), 64)` — 64 is the `std.tasks` combinator cap;
+  `-t` above 64 is clamped with a stderr warning; workers acquire a rate slot,
+  build and send the request, evaluate metrics/matchers/filters, and return
+  outcomes.
 - Rate gate: one shared pacer across workers. With `-rate N > 0`, requests are
   spaced at least `1/N` seconds apart (smooth pacing, burst 1) using a small
   mutex-guarded slot pacer (equivalent to a burst-1 token bucket); `-rate 0`

@@ -152,3 +152,35 @@ test "Transport.Http reaches a local Reactor loopback server with allow_http and
         }
     }
 }
+
+test "duplicate headers are preserved in order on the client request" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { http_types.Transport.Http(2_000u64) } {
+            http.ClientStubCtrl.on_get("/dup", 200u16, "ok")
+            let resp = http_types.Transport.send(http_types.Request {
+                method: "GET",
+                url: "http://example.com/dup",
+                headers: [("X-Dup", "a"), ("X-Dup", "b")],
+                body: "",
+            })?
+            assert resp.status == 200u16
+            let seen: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+            let vals: Vec<str> = seen[0].headers.get_all("X-Dup")
+            assert vals.len() == 2u64 && vals[0] == "a" && vals[1] == "b"
+        }
+    }
+}
+
+test "body too large response errors map to a non-cancelled message" {
+    let err = http.ClientError.Response {
+        method: http.Method.Get,
+        url: "http://example.com/big",
+        status: 200u16,
+        headers: http.ClientHeaders.new(),
+        body: [],
+        kind: http.ResponseError.BodyTooLarge { seen: 9u64, max: 8u64 },
+    }
+    let (msg, cancelled) = http_types.client_error_message(err)
+    assert !cancelled
+    assert msg.contains("body too large")
+}

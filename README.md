@@ -23,8 +23,8 @@ bloodfuzzer -u https://target/FUZZ -w wordlist.txt -t 40 -rate 50 -mc 200,204,30
 ```
 
 `FUZZ` is replaced literally in the URL, `-d` body, and `-H` header values. `-w FILE:KEYWORD`
-changes the keyword. Empty wordlist lines are skipped; malformed UTF-8 lines are reported and
-skipped. Use `-w` with a custom keyword, for example `-w paths.txt:WORD`.
+changes the keyword. Empty wordlist lines are skipped; malformed UTF-8 lines are skipped with a stderr warning. An
+empty or all-malformed wordlist fails clearly. Use `-w` with a custom keyword, for example `-w paths.txt:WORD`.
 
 ### Flags
 
@@ -36,7 +36,7 @@ skipped. Use `-w` with a custom keyword, for example `-w paths.txt:WORD`.
 | `-H 'Name: Value'` | Request header; repeatable | none |
 | `-b COOKIE` | `Cookie` header value | none |
 | `-d DATA` | Request body template; defaults to `application/x-www-form-urlencoded` when no `Content-Type` header is set | empty |
-| `-t N` | Concurrent workers | `40` |
+| `-t N` | Concurrent workers (max 64; larger values are clamped with a stderr warning) | `40` |
 | `-rate N` | Global request-start cap per second (`0` = unlimited) | `0` |
 | `-timeout SECONDS` | Per-request timeout | `10` |
 | `-mc SPEC` | Match status codes/ranges | `200-299,301,302,307,401,403,405,500` |
@@ -65,7 +65,7 @@ filters combine with OR by default (a response matching a filter is hidden).
 - Redirects are not followed. A 3xx response reports its status and `redirectlocation`.
 - No retries.
 - Response bodies are read up to 8 MiB (`pkg/http` default); larger bodies surface as errors.
-- No synthetic `User-Agent`, `Accept`, or `Accept-Encoding` headers are sent.
+- `pkg/http` adds its default `User-Agent: blood` and `Accept: */*` headers unless you override them with `-H`. No `Accept-Encoding` is sent. `Host`, `Content-Length`, and `Transfer-Encoding` are managed by the client and rejected in `-H`.
 - Metrics follow ffuf: `length` is the body byte length, `words` is the count of space bytes
   plus one, and `lines` is the count of newline bytes plus one.
 - The keyword is replaced literally (not percent-encoded); `a/b`, `?`, `#`, and `%` affect the
@@ -118,7 +118,7 @@ CSV reports have columns `input,url,status,length,words,lines,content-type,redir
 
 ## Limitations and roadmap
 
-Current v1 limits: literal substitution only (no encoders), no recursion, no vhost/param modes,
+Current v1 limits: worker concurrency caps at 64 (`std.tasks` combinator limit), literal substitution only (no encoders), no recursion, no vhost/param modes,
 no raw `-request` files, no proxy/auth helpers, no regex/time matchers, no multiple-wordlist
 modes, and no autocalibration yet. `pkg/http` dials IPv4 only and has no skip-TLS-verify option
 in this version. Autocalibration and an MCP server over the same engine are planned next.

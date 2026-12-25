@@ -16,7 +16,7 @@ pub struct Args {
     pub cookie: Option<str>,
     @cli.Command(short: "d", default: "", help: "Request body template")
     pub data: str,
-    @cli.Command(short: "t", default: "40", help: "Concurrent workers")
+    @cli.Command(short: "t", default: "40", help: "Concurrent workers (max 64)")
     pub threads: u64,
     @cli.Command(alias: "-rate", default: "0", help: "Global requests/sec cap (0 = unlimited)")
     pub rate: u64,

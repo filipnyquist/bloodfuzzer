@@ -36,6 +36,23 @@ pub struct Stats {
     pub filtered: u64,
     pub errors: u64,
     pub elapsed_ms: u64,
+    pub wordlist_lines: u64 = 0u64,
+    pub wordlist_malformed: u64 = 0u64,
+}
+
+/// Fatal failures from `run`.
+pub enum EngineError {
+    Io { err: std.sys.IoError },
+    EmptyWordlist { malformed: u64 },
+}
+
+/// Hard cap in `std.tasks` combinators (`PAR_MAX_RUNS`).
+pub const MAX_WORKERS: u64 = 64u64;
+
+/// Effective worker count for one batch: at least 1, at most `MAX_WORKERS` and `items`.
+pub fn worker_count(threads: u64, items: u64) -> u64 {
+    let w: u64 = if threads < items { threads } else { items }
+    if w > MAX_WORKERS { MAX_WORKERS } else { w }
 }
 
 /// Runtime knobs for the engine.
@@ -134,12 +151,13 @@ pub fn run(
     cfg: EngineConfig,
     cancel: std.tasks.CancelToken,
     on_event: |RunEvent| -> bool from {},
-) -> Stats needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer, bloodfuzzer.rules.Rules } fails { std.sys.IoError } {
+) -> Stats needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer, bloodfuzzer.rules.Rules } fails { EngineError } {
     let timer: std.time.Timer = std.time.Timer.start()
-    let stats: Stats = Stats { requests: 0u64, matches: 0u64, filtered: 0u64, errors: 0u64, elapsed_ms: 0u64 }
+    let stats: Stats = Stats { requests: 0u64, matches: 0u64, filtered: 0u64, errors: 0u64, elapsed_ms: 0u64, wordlist_lines: 0u64, wordlist_malformed: 0u64 }
     let next_position: u64 = 0u64
     let stop: bool = false
-    let _ = bloodfuzzer.wordlist.for_each_batch(path, cfg.batch_size, |batch: Vec<str>| -> bool {
+    let wstats: bloodfuzzer.wordlist.WordlistStats = try {
+        bloodfuzzer.wordlist.for_each_batch(path, cfg.batch_size, |batch: Vec<str>| -> bool {
         if stop || cancel.is_cancelled() {
             stop = true
             return false
@@ -150,7 +168,7 @@ pub fn run(
         }
         let base: u64 = next_position
         next_position = base + n
-        let workers: u64 = if cfg.threads < n { cfg.threads } else { n }
+        let workers: u64 = worker_count(cfg.threads, n)
         let outcomes: Vec<Outcome> = std.tasks.for_n_bounded<Outcome>(n, workers, |i: u64| -> Outcome {
             run_one(tpl, batch[i].clone(), base + i, cancel)
         })
@@ -191,6 +209,14 @@ pub fn run(
         }
         true
     })?
+    } catch {
+        e => fail EngineError.Io { err: e },
+    }
+    stats.wordlist_lines = wstats.lines
+    stats.wordlist_malformed = wstats.malformed
+    if wstats.lines == 0u64 && !cancel.is_cancelled() {
+        fail EngineError.EmptyWordlist { malformed: wstats.malformed }
+    }
     stats.elapsed_ms = timer.elapsed_ms()
     stats
 }

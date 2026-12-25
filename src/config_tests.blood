@@ -75,3 +75,22 @@ test "invalid values produce config errors" {
     assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Bad Name: x"])
     assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-b", "a\rb"])
 }
+
+test "URL must use http or https with a host" {
+    assert cfg_is_error(["-u", "example.com/FUZZ", "-w", "list"])
+    assert cfg_is_error(["-u", "ftp://x/FUZZ", "-w", "list"])
+    assert cfg_is_error(["-u", "http:///FUZZ", "-w", "list"])
+    assert cfg_is_error(["-u", "http://user@/FUZZ", "-w", "list"])
+    let c = cfg_of(["-u", "HTTPS://Example.COM/FUZZ", "-w", "list"])?
+    assert c.url_template == "HTTPS://Example.COM/FUZZ"
+}
+
+test "reserved framing headers and bodyless Expect are config errors" {
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Host: other"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "host: other"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Content-Length: 5"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Transfer-Encoding: chunked"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Expect: 100-continue"])
+    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-H", "Expect: 100-continue", "-d", "a=1"])?
+    assert c.headers.len() == 1u64
+}

@@ -198,6 +198,9 @@ pub fn Reporter.on_event(mut r: Reporter, ev: bloodfuzzer.engine.RunEvent) -> bo
 
 /// Prints the stderr summary (unless silent) and writes the `-o` report if configured.
 pub fn Reporter.finish(mut r: Reporter, stats: bloodfuzzer.engine.Stats) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if stats.wordlist_malformed > 0u64 {
+        std.sys.Stdio.eprintln("bloodfuzzer: skipped ${stats.wordlist_malformed} malformed wordlist line(s)")
+    }
     if !r.silent {
         std.sys.Stdio.eprintln(summary_text(stats))
     }

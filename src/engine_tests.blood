@@ -177,3 +177,128 @@ test "batch_size_for clamps" {
     assert engine.batch_size_for(40u64) == 160u64
     assert engine.batch_size_for(2000u64) == 4096u64
 }
+
+test "worker_count clamps to 64 and to batch length" {
+    assert engine.worker_count(80u64, 100u64) == 64u64
+    assert engine.worker_count(80u64, 10u64) == 10u64
+    assert engine.worker_count(40u64, 100u64) == 40u64
+    assert engine.worker_count(1u64, 100u64) == 1u64
+}
+
+test "empty and all-malformed wordlists fail clearly" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-eng4")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let empty_path: str = std.path.join(std.r#test.TempDir.path(dir), "empty.txt")
+        std.sys.Fs.write(empty_path, std.bytes.of_str(""))?
+        let bad_path: str = std.path.join(std.r#test.TempDir.path(dir), "bad.txt")
+        let b = std.bytes.Bytes.new()
+        b.push_bytes([0xffu8, 0xfeu8])
+        b.push_str("\n")
+        std.sys.Fs.write(bad_path, std.bytes.Bytes.into_vec(move b))?
+        let script: Vec<FakeEntry> = []
+        let m = rules.MatcherSet { status: Option.Some(rules.RangeSpec.parse("200-299")?) }
+        let f = rules.FilterSet {}
+        let tpl = template.RequestTemplate { method: "GET", url_template: "http://example.com/FUZZ", headers: [], body_template: "", keyword: "FUZZ" }
+        let cfg = engine.EngineConfig { threads: 2u64, batch_size: 2u64 }
+        let events: Vec<engine.RunEvent> = []
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { rules.Rules.Fixed(m, f, rules.SetMode.Or, rules.SetMode.Or), pacer.Pacer.Immediate } {
+                let e1: Result<engine.Stats, engine.EngineError> = try {
+                    std.Result.Ok(scope {
+                        let tok = std.tasks.scope_token()
+                        engine.run(empty_path, tpl, cfg, tok, |ev: engine.RunEvent| -> bool { events.push(ev.clone()); true })?
+                    })
+                } catch {
+                    e => std.Result.Err(e),
+                }
+                match e1 {
+                    std.Result.Err { error } => match error {
+                        engine.EngineError.EmptyWordlist { malformed } => assert malformed == 0u64,
+                        engine.EngineError.Io { .. } => assert false,
+                    },
+                    std.Result.Ok { .. } => assert false,
+                }
+                let e2: Result<engine.Stats, engine.EngineError> = try {
+                    std.Result.Ok(scope {
+                        let tok = std.tasks.scope_token()
+                        engine.run(bad_path, tpl, cfg, tok, |ev: engine.RunEvent| -> bool { events.push(ev.clone()); true })?
+                    })
+                } catch {
+                    e => std.Result.Err(e),
+                }
+                match e2 {
+                    std.Result.Err { error } => match error {
+                        engine.EngineError.EmptyWordlist { malformed } => assert malformed == 1u64,
+                        engine.EngineError.Io { .. } => assert false,
+                    },
+                    std.Result.Ok { .. } => assert false,
+                }
+            }
+        }
+    }
+}
+
+test "malformed lines are counted in stats while valid lines run" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-eng5")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path: str = std.path.join(std.r#test.TempDir.path(dir), "mixed.txt")
+        let b = std.bytes.Bytes.new()
+        b.push_str("ok\n")
+        b.push_bytes([0xffu8])
+        b.push_str("\n")
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move b))?
+        let script: Vec<FakeEntry> = [
+            FakeEntry { suffix: "/ok", status: 200u16, body: "x", fail_message: "", cancelled: false },
+        ]
+        let m = rules.MatcherSet { status: Option.Some(rules.RangeSpec.parse("200-299")?) }
+        let f = rules.FilterSet {}
+        let tpl = template.RequestTemplate { method: "GET", url_template: "http://example.com/FUZZ", headers: [], body_template: "", keyword: "FUZZ" }
+        let cfg = engine.EngineConfig { threads: 2u64, batch_size: 2u64 }
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { rules.Rules.Fixed(m, f, rules.SetMode.Or, rules.SetMode.Or), pacer.Pacer.Immediate } {
+                let stats = scope {
+                    let tok = std.tasks.scope_token()
+                    engine.run(path, tpl, cfg, tok, |_ev: engine.RunEvent| -> bool { true })?
+                }
+                assert stats.requests == 1u64 && stats.matches == 1u64
+                assert stats.wordlist_lines == 1u64 && stats.wordlist_malformed == 1u64
+            }
+        }
+    }
+}
+
+test "native PoolTasks engine smoke processes all inputs" {
+    if std.perf.steps() != 0u64 { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-eng6")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = engine_write_list(std.r#test.TempDir.path(dir), "1\n2\n3\n4\n5\n6\n7\n8\n")?
+        let script: Vec<FakeEntry> = [
+            FakeEntry { suffix: "/1", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/2", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/3", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/4", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/5", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/6", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/7", status: 200u16, body: "x", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/8", status: 200u16, body: "x", fail_message: "", cancelled: false },
+        ]
+        let m = rules.MatcherSet { status: Option.Some(rules.RangeSpec.parse("200-299")?) }
+        let f = rules.FilterSet {}
+        let tpl = template.RequestTemplate { method: "GET", url_template: "http://example.com/FUZZ", headers: [], body_template: "", keyword: "FUZZ" }
+        let events: Vec<engine.RunEvent> = []
+        let cfg = engine.EngineConfig { threads: 4u64, batch_size: 8u64 }
+        provide { std.tasks.Tasks = std.tasks.PoolTasks, FakeTransport(script) } {
+            provide { rules.Rules.Fixed(m, f, rules.SetMode.Or, rules.SetMode.Or), pacer.Pacer.Immediate } {
+                let stats = scope {
+                    let tok = std.tasks.scope_token()
+                    engine.run(path, tpl, cfg, tok, |ev: engine.RunEvent| -> bool { events.push(ev.clone()); true })?
+                }
+                assert stats.requests == 8u64 && stats.matches == 8u64
+                assert events.len() == 8u64
+            }
+        }
+    }
+}

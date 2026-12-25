@@ -139,3 +139,38 @@ test "error detail cap 1000 sets truncated" {
         assert saved.contains("err-999") && !saved.contains("err-1000")
     }
 }
+
+test "report write failure returns nonzero and reports the path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let cfg = test_cfg(true, true, Option.Some("/nonexistent-bfz-dir-xyz/out.json"), config.OutputFormat.Json)
+        let rep = output.Reporter.new(cfg)
+        assert rep.on_event(engine.RunEvent.Result { row: test_row("admin", "http://x/admin", 200u16) })
+        assert rep.finish(test_stats()) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("cannot write report")
+    }
+}
+
+test "partial results are written to the report after interruption" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-out3")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let out_path: str = std.path.join(std.r#test.TempDir.path(dir), "partial.json")
+        let cfg = test_cfg(false, true, Option.Some(out_path.clone()), config.OutputFormat.Json)
+        let rep = output.Reporter.new(cfg)
+        assert rep.on_event(engine.RunEvent.Result { row: test_row("admin", "http://x/admin", 200u16) })
+        let partial = engine.Stats { requests: 1u64, matches: 1u64, filtered: 0u64, errors: 0u64, elapsed_ms: 10u64 }
+        assert rep.finish(partial) == 0u8
+        let saved: str = std.sys.Fs.read_text(out_path)?
+        assert saved.contains("\"requests\":1") && saved.contains("\"input\":{\"FUZZ\":\"admin\"}")
+    }
+}
+
+test "malformed wordlist warning prints even in silent mode" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let cfg = test_cfg(false, true, Option.None, config.OutputFormat.Json)
+        let rep = output.Reporter.new(cfg)
+        let s = engine.Stats { requests: 1u64, matches: 0u64, filtered: 1u64, errors: 0u64, elapsed_ms: 1u64, wordlist_lines: 1u64, wordlist_malformed: 2u64 }
+        assert rep.finish(s) == 0u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("skipped 2 malformed")
+    }
+}

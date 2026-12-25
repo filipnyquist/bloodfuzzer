@@ -18,3 +18,18 @@ test "watch_handle returns zero when token is already cancelled and closes watch
         assert std.sys.Signals.Test.open_count() == 0u64
     }
 }
+
+test "watch_handle turns an injected SIGINT into code 130 and cancels the token" {
+    provide { std.sys.Signals.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
+        let code: u32 = scope {
+            let tok = std.tasks.scope_token()
+            let w = signal.open_watcher()?
+            std.sys.Signals.Test.inject(std.sys.Signal.Int)
+            let c = signal.watch_handle(move w, tok)
+            assert tok.is_cancelled()
+            c
+        }
+        assert code == 130u32
+        assert std.sys.Signals.Test.open_count() == 0u64
+    }
+}

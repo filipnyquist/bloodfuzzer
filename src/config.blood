@@ -79,6 +79,52 @@ priv fn parse_range_opt(opt: Option<str>, flag: str) -> Option<bloodfuzzer.rules
     }
 }
 
+priv fn validate_url(url: str, keyword: str) fails { ConfigError } {
+    let scheme_end: u64 = try {
+        url.find("://")?
+    } catch {
+        std.NotFound { .. } => fail ConfigError { message: "URL must start with http:// or https://" },
+    }
+    let scheme: str = url[0u64..scheme_end]
+    if !std.text.eq_ignore_ascii_case(scheme, "http") && !std.text.eq_ignore_ascii_case(scheme, "https") {
+        fail ConfigError { message: "URL scheme must be http or https: '$scheme'" }
+    }
+    let rest: str = url[scheme_end + 3u64..url.len()]
+    let slash: u64 = rest.find("/") ?? rest.len()
+    let query: u64 = rest.find("?") ?? rest.len()
+    let hash: u64 = rest.find("#") ?? rest.len()
+    let end: u64 = std.num.min<u64>(slash, std.num.min<u64>(query, hash))
+    let authority: str = rest[0u64..end]
+    let at: u64 = 0u64
+    let from: u64 = 0u64
+    loop {
+        let hit: Option<u64> = try {
+            Option.Some(authority.find_from("@", from)?)
+        } catch {
+            std.NotFound { .. } => Option.None,
+        }
+        match hit {
+            Option.None => break,
+            Option.Some(pos) => {
+                at = pos + 1u64
+                from = pos + 1u64
+            },
+        }
+    }
+    if at >= authority.len() {
+        fail ConfigError { message: "URL has no host" }
+    }
+    if !url.contains(keyword) {
+        fail ConfigError { message: "URL must contain the keyword '$keyword'" }
+    }
+}
+
+priv fn is_reserved_header(name: str) -> bool {
+    std.text.eq_ignore_ascii_case(name, "Host")
+        || std.text.eq_ignore_ascii_case(name, "Content-Length")
+        || std.text.eq_ignore_ascii_case(name, "Transfer-Encoding")
+}
+
 /// Validates `a` and builds a `Config` or fails with the first problem.
 pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
     if a.threads == 0u64 {
@@ -88,9 +134,7 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
         fail ConfigError { message: "-timeout must be at least 1 second" }
     }
     let (wordlist_path, keyword): (str, str) = split_wordlist(a.wordlist)?
-    if !a.url.contains(keyword) {
-        fail ConfigError { message: "URL must contain the keyword '$keyword'" }
-    }
+    validate_url(a.url, keyword)?
     let method: str = match bloodfuzzer.http_types.method_from_str(a.method) {
         Option.Some(m) => m,
         Option.None => fail ConfigError { message: "unsupported HTTP method '${a.method}'" },
@@ -101,6 +145,12 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
             bloodfuzzer.template.parse_header(a.headers[i])?
         } catch {
             bloodfuzzer.template.HeaderError { message } => fail ConfigError { message },
+        }
+        if is_reserved_header(name) {
+            fail ConfigError { message: "header '$name' is managed by the HTTP client and cannot be set with -H" }
+        }
+        if std.text.eq_ignore_ascii_case(name, "Expect") && a.data.is_empty() {
+            fail ConfigError { message: "-H 'Expect' requires a request body (-d)" }
         }
         if !http.is_valid_header(name, value) {
             fail ConfigError { message: "invalid header '${a.headers[i]}'" }

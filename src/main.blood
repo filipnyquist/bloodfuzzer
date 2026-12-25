@@ -61,6 +61,9 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
     if !json && !silent {
         std.sys.Stdio.eprintln("bloodfuzzer v${VERSION} | ${tpl.url_template} | threads=${threads} rate=${rate}")
     }
+    if threads > engine.MAX_WORKERS {
+        std.sys.Stdio.eprintln("bloodfuzzer: -t ${threads} capped to ${engine.MAX_WORKERS} concurrent workers")
+    }
     provide { http.DnsLookup } {
         provide { http.Client.Reactor(reactor) } {
             provide { http_types.Transport.Http(timeout_ms) } {
@@ -73,7 +76,7 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
                         }
                         match watcher_opt {
                             Option.None => {
-                                let outcome: Result<engine.Stats, std.sys.IoError> = scope {
+                                let outcome: Result<engine.Stats, engine.EngineError> = scope {
                                     let tok = std.tasks.scope_token()
                                     try {
                                         std.Result.Ok(engine.run(path.clone(), tpl, engine_cfg, tok, |ev: engine.RunEvent| -> bool {
@@ -85,9 +88,15 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
                                 }
                                 match outcome {
                                     std.Result.Ok { value } => rep.finish(value),
-                                    std.Result.Err { .. } => {
-                                        std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
-                                        1u8
+                                    std.Result.Err { error } => match error {
+                                        engine.EngineError.EmptyWordlist { malformed } => {
+                                            std.sys.Stdio.eprintln("bloodfuzzer: wordlist has no usable lines (skipped $malformed malformed)")
+                                            1u8
+                                        },
+                                        engine.EngineError.Io { .. } => {
+                                            std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
+                                            1u8
+                                        },
                                     },
                                 }
                             },
@@ -113,7 +122,7 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
                                             Option.None => 0u32,
                                         }
                                     }
-                                    let outcome: Result<engine.Stats, std.sys.IoError> = try {
+                                    let outcome: Result<engine.Stats, engine.EngineError> = try {
                                         std.Result.Ok(engine.run(path.clone(), tpl, engine_cfg, tok, |ev: engine.RunEvent| -> bool {
                                             rep.on_event(ev)
                                         })?)
@@ -134,8 +143,15 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
                                                 0u8
                                             }
                                         },
-                                        std.Result.Err { .. } => {
-                                            std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
+                                        std.Result.Err { error } => {
+                                            match error {
+                                                engine.EngineError.EmptyWordlist { malformed } => {
+                                                    std.sys.Stdio.eprintln("bloodfuzzer: wordlist has no usable lines (skipped $malformed malformed)")
+                                                },
+                                                engine.EngineError.Io { .. } => {
+                                                    std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
+                                                },
+                                            }
                                             if sig_code != 0u32 { sig_code.to_u8() } else { 1u8 }
                                         },
                                     }
