@@ -1,0 +1,101 @@
+/// Live transport backed by `pkg/http`'s reactor client.
+namespace bloodfuzzer.http_types;
+
+/// Converts a `ClientError` into a short message and whether it was cancellation.
+pub fn client_error_message(err: http.ClientError) -> (str, bool) {
+    match err {
+        http.ClientError.Request { kind, .. } => match kind {
+            http.RequestError.InvalidUrl { detail } => ("invalid url: $detail", false),
+            http.RequestError.InvalidHeader { .. } => ("invalid header", false),
+            http.RequestError.Insecure => ("cleartext http not allowed", false),
+            http.RequestError.Downgrade { target } => ("redirect downgrade to $target", false),
+            http.RequestError.BadRedirect { detail } => ("bad redirect: $detail", false),
+            http.RequestError.TooManyRedirects { max } => ("too many redirects (max $max)", false),
+            http.RequestError.Connect { detail } => ("connect: $detail", false),
+            http.RequestError.Dns { host, detail } => ("dns $host: $detail", false),
+            http.RequestError.Tls { detail, .. } => ("tls: $detail", false),
+            http.RequestError.Timeout { .. } => ("timeout", false),
+            http.RequestError.Cancelled => ("cancelled", true),
+            http.RequestError.Transport { detail } => ("transport: $detail", false),
+            http.RequestError.BodyRead { detail } => ("body: $detail", false),
+        },
+        http.ClientError.Response { kind, .. } => match kind {
+            http.ResponseError.Status => ("response status", false),
+            http.ResponseError.BodyTooLarge { seen, max } => ("body too large: $seen > $max", false),
+            http.ResponseError.Decode { detail } => ("response decode: $detail", false),
+            http.ResponseError.Malformed { detail } => ("malformed response: $detail", false),
+        },
+    }
+}
+
+priv fn transport_error(err: http.ClientError) -> TransportError {
+    let (message, cancelled): (str, bool) = client_error_message(err)
+    TransportError { message, cancelled }
+}
+
+priv fn method_of(name: str) -> Option<http.Method> {
+    match name {
+        "GET" => Option.Some(http.Method.Get),
+        "HEAD" => Option.Some(http.Method.Head),
+        "POST" => Option.Some(http.Method.Post),
+        "PUT" => Option.Some(http.Method.Put),
+        "DELETE" => Option.Some(http.Method.Delete),
+        "PATCH" => Option.Some(http.Method.Patch),
+        "OPTIONS" => Option.Some(http.Method.Options),
+        "CONNECT" => Option.Some(http.Method.Connect),
+        "TRACE" => Option.Some(http.Method.Trace),
+        "QUERY" => Option.Some(http.Method.Query),
+        _ => Option.None,
+    }
+}
+
+priv fn transport_timeout(timeout_ms: u64) -> http.ClientTimeout {
+    http.ClientTimeout {
+        connect_ms: std.num.min<u64>(timeout_ms, 10_000u64),
+        headers_ms: timeout_ms,
+        total_ms: timeout_ms,
+        idle_ms: timeout_ms,
+    }
+}
+
+/// Sends requests through `http.Client` with a fixed per-request timeout.
+pub layer Transport.Http(timeout_ms: u64): Transport needs { http.Client } {
+    let timeout: http.ClientTimeout = transport_timeout(timeout_ms)
+    fn send(req: Request) -> Response fails { TransportError } {
+        let method: http.Method = match method_of(req.method) {
+            Option.Some(m) => m,
+            Option.None => fail TransportError { message: "unsupported method '${req.method}'", cancelled: false },
+        }
+        let cr: http.ClientRequest = http.ClientRequest.new(method, req.url.clone()).with_timeout(timeout)
+        let cr: http.ClientRequest = if req.body.is_empty() {
+            cr
+        } else {
+            cr.with_text_body(req.body.clone())
+        }
+        let cr: http.ClientRequest = try {
+            let cur: http.ClientRequest = cr
+            for i in 0..req.headers.len() {
+                cur = cur.with_added_header(req.headers[i].0.clone(), req.headers[i].1.clone())?
+            }
+            cur
+        } catch {
+            err => {
+                let _ = err
+                fail TransportError { message: "invalid header", cancelled: false }
+            },
+        }
+        let resp: http.ClientResponse = try {
+            http.Client.execute(cr)?
+        } catch {
+            err => fail transport_error(err),
+        }
+        let content_type: str = resp.headers.get("content-type") ?? ""
+        let redirect_location: str = resp.headers.get("location") ?? ""
+        Response {
+            status: resp.status,
+            content_type,
+            redirect_location,
+            body: resp.body,
+        }
+    }
+}

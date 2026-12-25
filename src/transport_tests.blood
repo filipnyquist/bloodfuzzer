@@ -1,0 +1,153 @@
+namespace bloodfuzzer;
+
+test "sends method, url, headers, and body and extracts response fields" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { http_types.Transport.Http(1_500u64) } {
+            let h: http.ClientHeaders = http.ClientHeaders.new()
+            h.set("Content-Type", "application/json")?
+            h.set("Location", "/next")?
+            http.ClientStubCtrl.add_route(http.StubRoute.any(
+                http.StubMatch.Exact { path: "/post" },
+                http.StubReply.Ok { status: 201u16, headers: h, body: std.bytes.of_str("hi") },
+            ))
+            let req = http_types.Request {
+                method: "POST",
+                url: "http://example.com/post",
+                headers: [("X-A", "B")],
+                body: "v=1",
+            }
+            let resp = http_types.Transport.send(req)?
+            assert resp.status == 201u16
+            assert resp.content_type == "application/json"
+            assert resp.redirect_location == "/next"
+            assert std.bytes.eq(resp.body.view_of(), std.bytes.of_str("hi").view_of())
+            let seen: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+            assert seen.len() == 1u64
+            assert seen[0].method is http.Method.Post
+            assert seen[0].url == "http://example.com/post"
+            assert seen[0].headers.get("X-A") is Option.Some(_)
+            assert seen[0].timeout.total_ms == 1_500u64
+            match seen[0].body {
+                http.ClientBody.Text { data } => assert data == "v=1",
+                http.ClientBody.Empty => assert false,
+                http.ClientBody.Bytes { .. } => assert false,
+                http.ClientBody.Json { .. } => assert false,
+            }
+        }
+    }
+}
+
+test "timeout and cancellation errors map distinctly" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { http_types.Transport.Http(2_000u64) } {
+            http.ClientStubCtrl.on_error(
+                http.Method.Get,
+                http.StubMatch.Exact { path: "/timeout" },
+                http.RequestError.Timeout { phase: http.TimeoutPhase.Total },
+            )
+            http.ClientStubCtrl.on_error(
+                http.Method.Get,
+                http.StubMatch.Exact { path: "/cancel" },
+                http.RequestError.Cancelled,
+            )
+            let e1 = try {
+                let _ = http_types.Transport.send(http_types.Request { method: "GET", url: "http://example.com/timeout", headers: [], body: "" })?;
+                fail http_types.TransportError { message: "unexpected", cancelled: false }
+            } catch {
+                e => e,
+            }
+            assert e1.cancelled == false
+            assert e1.message.contains("timeout")
+            let e2 = try {
+                let _ = http_types.Transport.send(http_types.Request { method: "GET", url: "http://example.com/cancel", headers: [], body: "" })?;
+                fail http_types.TransportError { message: "unexpected", cancelled: false }
+            } catch {
+                e => e,
+            }
+            assert e2.cancelled == true
+        }
+    }
+}
+
+test "response-side and transport failures map to non-cancelled errors" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { http_types.Transport.Http(2_000u64) } {
+            http.ClientStubCtrl.on_error(
+                http.Method.Get,
+                http.StubMatch.Exact { path: "/big" },
+                http.RequestError.BodyRead { detail: "body too large" },
+            )
+            let e = try {
+                let _ = http_types.Transport.send(http_types.Request { method: "GET", url: "http://example.com/big", headers: [], body: "" })?;
+                fail http_types.TransportError { message: "unexpected", cancelled: false }
+            } catch {
+                e => e,
+            }
+            assert e.cancelled == false
+            assert e.message.len() > 0u64
+        }
+    }
+}
+
+priv fn reactor_loopback_cfg() -> http.ClientReactorConfig {
+    http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+}
+
+priv fn serve_one_http(listener: std.os.Fd) needs { std.sys.Net } {
+    let client: std.os.Fd = try {
+        std.sys.Net.accept(listener)?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    defer std.sys.Net.close_quiet(move client)
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    let _ = try {
+        std.sys.Net.recv_upto(client, mut rx, 4096u64)?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    let _ = try {
+        std.sys.Net.send(client, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+test "Transport.Http reaches a local Reactor loopback server with allow_http and allow_private_ips" {
+    if std.perf.steps() != 0u64 || (std.os.target() is .Wasm) {
+        return
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        scope {
+            let srv = fork { serve_one_http(listener) }
+            let cfg: http.ClientReactorConfig = reactor_loopback_cfg()
+            let sent: Result<http_types.Response, http_types.TransportError> = provide { http.DnsLookup, http.Client.Reactor(cfg) } {
+                provide { http_types.Transport.Http(2_000u64) } {
+                    try {
+                        std.Result.Ok(http_types.Transport.send(http_types.Request {
+                            method: "GET",
+                            url: "http://127.0.0.1:${port}/ok",
+                            headers: [],
+                            body: "",
+                        })?)
+                    } catch {
+                        e => std.Result.Err(e),
+                    }
+                }
+            }
+            let _ = std.tasks.Task.join_ok(move srv)
+            match sent {
+                std.Result.Ok { value } => {
+                    assert value.status == 200u16
+                    assert value.body.len() == 2u64
+                },
+                std.Result.Err { .. } => assert false,
+            }
+        }
+    }
+}
