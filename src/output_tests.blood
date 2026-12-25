@@ -1,0 +1,141 @@
+namespace bloodfuzzer;
+
+priv fn test_row(input: str, url: str, status: u16) -> engine.ResultRow {
+    engine.ResultRow {
+        input: input.clone(),
+        position: 0u64,
+        url: url.clone(),
+        status,
+        length: 12u64,
+        words: 2u64,
+        lines: 1u64,
+        content_type: "text/html",
+        redirect_location: "/x",
+        duration_ns: 12_345_678u64,
+    }
+}
+
+priv fn test_cfg(json: bool, silent: bool, output_path: Option<str>, fmt: config.OutputFormat) -> config.Config {
+    config.Config {
+        url_template: "http://x/FUZZ",
+        wordlist_path: "words.txt",
+        keyword: "FUZZ",
+        method: "GET",
+        headers: [],
+        body_template: "",
+        threads: 40u64,
+        rate: 0u64,
+        timeout_ms: 10_000u64,
+        matchers: rules.MatcherSet.default_status(),
+        filters: rules.FilterSet {},
+        mmode: rules.SetMode.Or,
+        fmode: rules.SetMode.Or,
+        json,
+        silent,
+        output_path: output_path.clone(),
+        output_format: fmt,
+    }
+}
+
+priv fn test_stats() -> engine.Stats {
+    engine.Stats { requests: 2u64, matches: 1u64, filtered: 0u64, errors: 1u64, elapsed_ms: 5u64 }
+}
+
+test "human row uses ffuf-like fields" {
+    let r = engine.ResultRow {
+        input: "admin",
+        position: 0u64,
+        url: "http://x/admin",
+        status: 200u16,
+        length: 12u64,
+        words: 2u64,
+        lines: 1u64,
+        content_type: "",
+        redirect_location: "",
+        duration_ns: 12_345_678u64,
+    }
+    assert output.format_human_row(r) == "admin  [Status: 200, Size: 12, Words: 2, Lines: 1, Duration: 12ms]"
+}
+
+test "json line has ffuf keys and escapes input" {
+    let r = test_row("a\"b", "http://x/a\"b", 200u16)
+    let line: str = output.format_json_line(r, "FUZZ")
+    assert line == "{\"input\":{\"FUZZ\":\"a\\\"b\"},\"position\":0,\"status\":200,\"length\":12,\"words\":2,\"lines\":1,\"content-type\":\"text/html\",\"redirectlocation\":\"/x\",\"url\":\"http://x/a\\\"b\",\"duration\":12345678,\"host\":\"x\"}"
+}
+
+test "report json carries schema version, results, and truncation flag" {
+    let r = test_row("admin", "http://x/admin", 200u16)
+    let err = engine.RunError { input: "bad", url: "http://x/bad", message: "timeout" }
+    let s: str = output.format_report_json(test_cfg(false, false, Option.None, config.OutputFormat.Json), test_stats(), [r], [err], true)
+    assert s.starts_with("{\"schema_version\":1,\"tool\":\"bloodfuzzer\",\"version\":\"0.1.0\"")
+    assert s.contains("\"results\":[")
+    assert s.contains("\"errors_truncated\":true")
+    assert s.contains("\"input\":{\"FUZZ\":\"admin\"}")
+}
+
+test "csv quotes commas and quotes" {
+    let r = engine.ResultRow {
+        input: "a,b\"c",
+        position: 0u64,
+        url: "http://x/y",
+        status: 200u16,
+        length: 12u64,
+        words: 2u64,
+        lines: 1u64,
+        content_type: "text/html",
+        redirect_location: "/x",
+        duration_ns: 12_345_678u64,
+    }
+    let csv: str = output.format_report_csv([r])
+    assert csv == "input,url,status,length,words,lines,content-type,redirectlocation,duration\n\"a,b\"\"c\",http://x/y,200,12,2,1,text/html,/x,12345678\n"
+}
+
+test "reporter writes NDJSON stdout, stores report, and summarizes on stderr" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-out1")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let out_path: str = std.path.join(std.r#test.TempDir.path(dir), "report.json")
+        let cfg = test_cfg(true, false, Option.Some(out_path.clone()), config.OutputFormat.Json)
+        let rep = output.Reporter.new(cfg)
+        let r = test_row("admin", "http://x/admin", 200u16)
+        assert rep.on_event(engine.RunEvent.Result { row: r })
+        assert rep.on_event(engine.RunEvent.Error { err: engine.RunError { input: "bad", url: "http://x/bad", message: "timeout" } })
+        let code: u8 = rep.finish(test_stats())
+        assert code == 0u8
+        let stdout: str = std.sys.Stdio.Capture.stdout_text()?
+        assert stdout == "${output.format_json_line(test_row("admin", "http://x/admin", 200u16), "FUZZ")}\n"
+        let stderr: str = std.sys.Stdio.Capture.stderr_text()?
+        assert stderr.contains("Requests: 2")
+        let saved: str = std.sys.Fs.read_text(out_path)?
+        assert saved.contains("\"schema_version\":1") && saved.contains("\"results\":[")
+        assert saved.contains("\"errors_truncated\":false")
+    }
+}
+
+test "silent suppresses stderr summary" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let cfg = test_cfg(false, true, Option.None, config.OutputFormat.Json)
+        let rep = output.Reporter.new(cfg)
+        assert rep.on_event(engine.RunEvent.Result { row: test_row("admin", "http://x/admin", 200u16) })
+        assert rep.finish(test_stats()) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("admin  [Status: 200")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "error detail cap 1000 sets truncated" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-out2")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let out_path: str = std.path.join(std.r#test.TempDir.path(dir), "report.json")
+        let cfg = test_cfg(true, true, Option.Some(out_path.clone()), config.OutputFormat.Json)
+        let rep = output.Reporter.new(cfg)
+        for i in 0..1001u64 {
+            let _ = rep.on_event(engine.RunEvent.Error { err: engine.RunError { input: "x", url: "http://x/x", message: "err-$i" } })
+        }
+        assert rep.finish(test_stats()) == 0u8
+        let saved: str = std.sys.Fs.read_text(out_path)?
+        assert saved.contains("\"errors_truncated\":true")
+        assert saved.contains("err-999") && !saved.contains("err-1000")
+    }
+}

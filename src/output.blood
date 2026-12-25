@@ -1,0 +1,254 @@
+/// Human, NDJSON, JSON report, and CSV output plus the event reporter.
+namespace bloodfuzzer.output;
+
+/// Human result line in ffuf-like form.
+pub fn format_human_row(row: bloodfuzzer.engine.ResultRow) -> str {
+    let ms: u64 = row.duration_ns / 1_000_000u64
+    "${row.input}  [Status: ${row.status}, Size: ${row.length}, Words: ${row.words}, Lines: ${row.lines}, Duration: ${ms}ms]"
+}
+
+priv fn write_result_fields(
+    mut w: std.json.Writer,
+    row: bloodfuzzer.engine.ResultRow,
+    keyword: str,
+) {
+    w.field_object("input", |mut iw: std.json.Writer| -> () {
+        iw.field_str(keyword, row.input.clone())
+    })
+    w.field_u64("position", row.position)
+    w.field_u64("status", row.status.to_u64())
+    w.field_u64("length", row.length)
+    w.field_u64("words", row.words)
+    w.field_u64("lines", row.lines)
+    w.field_str("content-type", row.content_type.clone())
+    w.field_str("redirectlocation", row.redirect_location.clone())
+    w.field_str("url", row.url.clone())
+    w.field_u64("duration", row.duration_ns)
+    w.field_str("host", bloodfuzzer.template.host_of_url(row.url))
+}
+
+/// One ffuf-compatible JSON result object.
+pub fn format_json_line(row: bloodfuzzer.engine.ResultRow, keyword: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    write_result_fields(mut w, row, keyword)
+    w.end_object()
+    w.finish()
+}
+
+/// Report JSON (schema_version 1) with matched results only.
+pub fn format_report_json(
+    cfg: bloodfuzzer.config.Config,
+    stats: bloodfuzzer.engine.Stats,
+    rows: Vec<bloodfuzzer.engine.ResultRow>,
+    errors: Vec<bloodfuzzer.engine.RunError>,
+    truncated: bool,
+) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("schema_version", 1u64)
+    w.field_str("tool", "bloodfuzzer")
+    w.field_str("version", bloodfuzzer.VERSION)
+    w.field_object("config", |mut cw: std.json.Writer| -> () {
+        cw.field_str("url_template", cfg.url_template.clone())
+        cw.field_str("wordlist", cfg.wordlist_path.clone())
+        cw.field_str("keyword", cfg.keyword.clone())
+        cw.field_str("method", cfg.method.clone())
+        cw.field_u64("threads", cfg.threads)
+        cw.field_u64("rate", cfg.rate)
+        cw.field_u64("timeout_ms", cfg.timeout_ms)
+    })
+    w.field_object("stats", |mut sw: std.json.Writer| -> () {
+        sw.field_u64("requests", stats.requests)
+        sw.field_u64("matches", stats.matches)
+        sw.field_u64("filtered", stats.filtered)
+        sw.field_u64("errors", stats.errors)
+        sw.field_u64("elapsed_ms", stats.elapsed_ms)
+        sw.field_bool("errors_truncated", truncated)
+    })
+    w.field_array("results", |mut aw: std.json.Writer| -> () {
+        for i in 0..rows.len() {
+            aw.begin_object()
+            write_result_fields(mut aw, rows[i], cfg.keyword.clone())
+            aw.end_object()
+        }
+    })
+    w.field_array("errors", |mut aw: std.json.Writer| -> () {
+        for i in 0..errors.len() {
+            aw.begin_object()
+            aw.field_str("input", errors[i].input.clone())
+            aw.field_str("url", errors[i].url.clone())
+            aw.field_str("message", errors[i].message.clone())
+            aw.end_object()
+        }
+    })
+    w.end_object()
+    w.finish()
+}
+
+priv fn csv_field(s: str) -> str {
+    let needs: bool = s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")
+    if !needs {
+        return s.clone()
+    }
+    let out: str = ""
+    out.push("\"")
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b == '"' {
+            out.push("\"")
+        }
+        out.push_byte(b)
+    }
+    out.push("\"")
+    out
+}
+
+/// CSV report containing matched results only.
+pub fn format_report_csv(rows: Vec<bloodfuzzer.engine.ResultRow>) -> str {
+    let out: str = "input,url,status,length,words,lines,content-type,redirectlocation,duration\n"
+    for i in 0..rows.len() {
+        let r = rows[i]
+        out.push(csv_field(r.input.clone()))
+        out.push(",")
+        out.push(csv_field(r.url.clone()))
+        out.push(",${r.status},${r.length},${r.words},${r.lines},")
+        out.push(csv_field(r.content_type.clone()))
+        out.push(",")
+        out.push(csv_field(r.redirect_location.clone()))
+        out.push(",${r.duration_ns}\n")
+    }
+    out
+}
+
+/// One-line run summary for stderr.
+pub fn summary_text(stats: bloodfuzzer.engine.Stats) -> str {
+    let rps: u64 = if stats.elapsed_ms > 0u64 {
+        stats.requests * 1_000u64 / stats.elapsed_ms
+    } else {
+        stats.requests * 1_000u64
+    }
+    "Requests: ${stats.requests}, Matches: ${stats.matches}, Filtered: ${stats.filtered}, Errors: ${stats.errors}, Elapsed: ${stats.elapsed_ms}ms, Rate: ${rps} req/s"
+}
+
+priv fn write_stdout(text: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Collects matched rows/errors, streams result lines, and writes the final report.
+pub struct Reporter {
+    priv matches: Vec<bloodfuzzer.engine.ResultRow>,
+    priv errors: Vec<bloodfuzzer.engine.RunError>,
+    priv errors_truncated: bool,
+    priv json: bool,
+    priv silent: bool,
+    priv keyword: str,
+    priv url_template: str,
+    priv wordlist_path: str,
+    priv method: str,
+    priv threads: u64,
+    priv rate: u64,
+    priv timeout_ms: u64,
+    priv output_path: Option<str>,
+    priv output_format: bloodfuzzer.config.OutputFormat,
+}
+
+/// Builds a reporter from validated config.
+pub fn Reporter.new(cfg: bloodfuzzer.config.Config) -> Reporter {
+    Reporter {
+        matches: [],
+        errors: [],
+        errors_truncated: false,
+        json: cfg.json,
+        silent: cfg.silent,
+        keyword: cfg.keyword.clone(),
+        url_template: cfg.url_template.clone(),
+        wordlist_path: cfg.wordlist_path.clone(),
+        method: cfg.method.clone(),
+        threads: cfg.threads,
+        rate: cfg.rate,
+        timeout_ms: cfg.timeout_ms,
+        output_path: match cfg.output_path {
+            Option.Some(p) => Option.Some(p.clone()),
+            Option.None => Option.None,
+        },
+        output_format: cfg.output_format,
+    }
+}
+
+/// Consumes one engine event. Returns false when stdout writing failed.
+pub fn Reporter.on_event(mut r: Reporter, ev: bloodfuzzer.engine.RunEvent) -> bool needs { std.sys.Stdio } {
+    match ev {
+        bloodfuzzer.engine.RunEvent.Result { row } => {
+            let owned: bloodfuzzer.engine.ResultRow = row.clone()
+            let line: str = if r.json {
+                "${format_json_line(owned.clone(), r.keyword.clone())}\n"
+            } else {
+                "${format_human_row(owned.clone())}\n"
+            }
+            r.matches.push(owned)
+            write_stdout(line)
+        },
+        bloodfuzzer.engine.RunEvent.Error { err } => {
+            if r.errors.len() < 1_000u64 {
+                r.errors.push(err.clone())
+            } else {
+                r.errors_truncated = true
+            }
+            true
+        },
+    }
+}
+
+/// Prints the stderr summary (unless silent) and writes the `-o` report if configured.
+pub fn Reporter.finish(mut r: Reporter, stats: bloodfuzzer.engine.Stats) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if !r.silent {
+        std.sys.Stdio.eprintln(summary_text(stats))
+    }
+    match r.output_path {
+        Option.None => 0u8,
+        Option.Some(path) => {
+            r.matches.sort_by(|a: bloodfuzzer.engine.ResultRow, b: bloodfuzzer.engine.ResultRow| -> std.Ordering {
+                a.position.cmp(b.position)
+            })
+            let content: str = if r.output_format is bloodfuzzer.config.OutputFormat.Csv {
+                format_report_csv(r.matches.clone())
+            } else {
+                let cfg = bloodfuzzer.config.Config {
+                    url_template: r.url_template.clone(),
+                    wordlist_path: r.wordlist_path.clone(),
+                    keyword: r.keyword.clone(),
+                    method: r.method.clone(),
+                    headers: [],
+                    body_template: "",
+                    threads: r.threads,
+                    rate: r.rate,
+                    timeout_ms: r.timeout_ms,
+                    matchers: bloodfuzzer.rules.MatcherSet.default_status(),
+                    filters: bloodfuzzer.rules.FilterSet {},
+                    mmode: bloodfuzzer.rules.SetMode.Or,
+                    fmode: bloodfuzzer.rules.SetMode.Or,
+                    json: r.json,
+                    silent: r.silent,
+                    output_path: Option.Some(path.clone()),
+                    output_format: r.output_format,
+                }
+                format_report_json(cfg, stats, r.matches.clone(), r.errors.clone(), r.errors_truncated)
+            }
+            try {
+                std.sys.Fs.write_atomic(path.clone(), content)?
+                0u8
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("bloodfuzzer: cannot write report '$path'")
+                    1u8
+                },
+            }
+        },
+    }
+}
