@@ -1,0 +1,29 @@
+namespace bloodfuzzer;
+
+test "interval is ceiling of one second over rate, min 1" {
+    assert pacer.PacerState.interval_ns(0u64) == 0u64
+    assert pacer.PacerState.interval_ns(1u64) == 1_000_000_000u64
+    assert pacer.PacerState.interval_ns(3u64) == 333_333_334u64
+    assert pacer.PacerState.interval_ns(100u64) == 10_000_000u64
+    assert pacer.PacerState.interval_ns(2_000_000_000u64) == 1u64
+}
+
+test "reserve spaces slots evenly and catches up after idle" {
+    let s = pacer.PacerState.new(4u64)
+    assert s.reserve(0u64) == 0u64
+    assert s.reserve(0u64) == 250_000_000u64
+    assert s.reserve(100_000_000u64) == 400_000_000u64
+    assert s.reserve(1_000_000_000u64) == 0u64
+    assert s.reserve(1_000_000_000u64) == 250_000_000u64
+}
+
+test "rate zero is unpaced" {
+    let s = pacer.PacerState.new(0u64)
+    assert s.reserve(123u64) == 0u64 && s.reserve(123u64) == 0u64
+}
+
+test "Immediate pacer acquires without services" {
+    provide { pacer.Pacer.Immediate } {
+        pacer.Pacer.acquire()?
+    }
+}

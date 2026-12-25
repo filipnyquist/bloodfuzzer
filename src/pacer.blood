@@ -1,0 +1,64 @@
+/// Smooth request-start pacer shared by all workers.
+namespace bloodfuzzer.pacer;
+
+/// Pure slot reservation state: at most `rate` request starts per second, burst 1.
+pub struct PacerState {
+    priv rate: u64,
+    priv next_ns: u64,
+}
+
+/// Nanoseconds per request slot: ceil(1e9 / rate), or 0 when unpaced (rate 0).
+pub fn PacerState.interval_ns(rate_per_sec: u64) -> u64 {
+    if rate_per_sec == 0u64 {
+        return 0u64
+    }
+    let sec: u64 = 1_000_000_000u64
+    let q: u64 = sec / rate_per_sec
+    let rem: u64 = sec % rate_per_sec
+    let raw: u64 = if rem == 0u64 { q } else { q + 1u64 }
+    if raw == 0u64 { 1u64 } else { raw }
+}
+
+/// Fresh state for `rate_per_sec` (0 = unpaced).
+pub fn PacerState.new(rate_per_sec: u64) -> PacerState {
+    PacerState { rate: rate_per_sec, next_ns: 0u64 }
+}
+
+/// Reserves the next slot at `now_ns`, returning nanoseconds to wait before starting.
+pub fn PacerState.reserve(mut s: PacerState, now_ns: u64) -> u64 {
+    if s.rate == 0u64 {
+        return 0u64
+    }
+    let interval: u64 = PacerState.interval_ns(s.rate)
+    let slot: u64 = if now_ns >= s.next_ns { now_ns } else { s.next_ns }
+    let wait: u64 = slot - now_ns
+    s.next_ns = if slot > std.u64.MAX - interval { std.u64.MAX } else { slot + interval }
+    wait
+}
+
+/// Waits for the next rate slot; fails when the task scope is cancelled during the sleep.
+pub shareable service Pacer {
+    fn acquire() fails { std.tasks.Cancelled };
+}
+
+/// Live pacer over the monotonic clock and cancellable task sleep.
+pub layer Pacer.Live(rate_per_sec: u64): Pacer needs { std.sys.Clock, std.tasks.Tasks } {
+    let state: std.sync.Mutex<PacerState> = std.sync.Mutex.new<PacerState>(PacerState.new(rate_per_sec))
+    fn acquire() fails { std.tasks.Cancelled } {
+        if rate_per_sec == 0u64 {
+            return
+        }
+        let now_ns: u64 = std.sys.Clock.now()
+        let wait_ns: u64 = state.with { mut s => s.reserve(now_ns) }
+        if wait_ns > 0u64 {
+            std.tasks.sleep(std.time.nanos(wait_ns))?
+        }
+    }
+}
+
+/// No-op pacer for unpaced runs and unit tests.
+pub layer Pacer.Immediate: Pacer {
+    fn acquire() -> () fails { std.tasks.Cancelled } {
+        ()
+    }
+}
