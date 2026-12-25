@@ -1,0 +1,45 @@
+/// Plain HTTP request/response data and the transport service seam.
+namespace bloodfuzzer.http_types;
+
+/// One outgoing request to send.
+pub struct Request {
+    pub method: str,
+    pub url: str,
+    pub headers: Vec<(str, str)>,
+    pub body: str,
+}
+
+/// One buffered response relevant to fuzzing.
+pub struct Response {
+    pub status: u16,
+    pub content_type: str,
+    pub redirect_location: str,
+    pub body: Vec<u8>,
+}
+
+/// Failure from the transport service. `cancelled` distinguishes scope cancellation.
+pub struct TransportError {
+    pub message: str,
+    pub cancelled: bool,
+}
+
+/// Sends one request and buffers its response.
+pub shareable service Transport {
+    fn send(req: Request) -> Response fails { TransportError };
+}
+
+/// Maps a method spelling to its uppercase wire form for the supported methods.
+pub fn method_from_str(raw: str) -> Option<str> {
+    let up: str = raw.trim()
+    if std.text.eq_ignore_ascii_case(up, "GET") { return Option.Some("GET") }
+    if std.text.eq_ignore_ascii_case(up, "HEAD") { return Option.Some("HEAD") }
+    if std.text.eq_ignore_ascii_case(up, "POST") { return Option.Some("POST") }
+    if std.text.eq_ignore_ascii_case(up, "PUT") { return Option.Some("PUT") }
+    if std.text.eq_ignore_ascii_case(up, "DELETE") { return Option.Some("DELETE") }
+    if std.text.eq_ignore_ascii_case(up, "PATCH") { return Option.Some("PATCH") }
+    if std.text.eq_ignore_ascii_case(up, "OPTIONS") { return Option.Some("OPTIONS") }
+    if std.text.eq_ignore_ascii_case(up, "CONNECT") { return Option.Some("CONNECT") }
+    if std.text.eq_ignore_ascii_case(up, "TRACE") { return Option.Some("TRACE") }
+    if std.text.eq_ignore_ascii_case(up, "QUERY") { return Option.Some("QUERY") }
+    Option.None
+}

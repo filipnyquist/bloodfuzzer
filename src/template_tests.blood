@@ -1,0 +1,79 @@
+namespace bloodfuzzer;
+
+test "substitutes every occurrence in url, body, and header values" {
+    let t = template.RequestTemplate {
+        method: "POST",
+        url_template: "http://x/FUZZ?a=FUZZ",
+        headers: [("X-Test", "pre-FUZZ-post")],
+        body_template: "v=FUZZ&w=FUZZ",
+        keyword: "FUZZ",
+    }
+    let req = t.render("a/b?c#d%20")
+    assert req.url == "http://x/a/b?c#d%20?a=a/b?c#d%20"
+    assert req.headers.len() == 2
+    assert req.headers[0].0 == "X-Test"
+    assert req.headers[0].1 == "pre-a/b?c#d%20-post"
+    assert req.body == "v=a/b?c#d%20&w=a/b?c#d%20"
+    assert req.method == "POST"
+}
+
+test "custom keyword only replaces that keyword" {
+    let t = template.RequestTemplate {
+        method: "GET",
+        url_template: "http://x/WORD?FUZZ=1",
+        headers: [],
+        body_template: "",
+        keyword: "WORD",
+    }
+    assert t.render("v").url == "http://x/v?FUZZ=1"
+}
+
+test "parse_header splits at first colon and rejects empty name or missing colon" {
+    let (n, v) = template.parse_header("X-A: b:c")?
+    assert n == "X-A" && v == "b:c"
+    assert try { let _ = template.parse_header(": v")?; false } catch { template.HeaderError { .. } => true }
+    assert try { let _ = template.parse_header("no-colon")?; false } catch { template.HeaderError { .. } => true }
+}
+
+test "default content type is added once for non-empty body and never overrides explicit" {
+    let base = template.RequestTemplate {
+        method: "POST",
+        url_template: "http://x/FUZZ",
+        headers: [],
+        body_template: "a=b",
+        keyword: "FUZZ",
+    }
+    let r1 = base.render("1")
+    assert r1.headers.len() == 1
+    assert r1.headers[0].0 == "Content-Type"
+    assert r1.headers[0].1 == "application/x-www-form-urlencoded"
+    let explicit = template.RequestTemplate {
+        method: "POST",
+        url_template: "http://x/FUZZ",
+        headers: [("content-type", "application/json")],
+        body_template: "a=b",
+        keyword: "FUZZ",
+    }
+    let r2 = explicit.render("1")
+    assert r2.headers.len() == 1 && r2.headers[0].0 == "content-type"
+    let no_body = template.RequestTemplate {
+        method: "POST",
+        url_template: "http://x/FUZZ",
+        headers: [],
+        body_template: "",
+        keyword: "FUZZ",
+    }
+    assert no_body.render("1").headers.len() == 0
+}
+
+test "host_of_url strips scheme, userinfo, and path and keeps explicit port" {
+    assert template.host_of_url("https://u:p@Example.COM:8443/a?b") == "Example.COM:8443"
+    assert template.host_of_url("http://127.0.0.1:80/x") == "127.0.0.1:80"
+    assert template.host_of_url("https://example.com/x") == "example.com"
+}
+
+test "method_from_str accepts known methods case-insensitively and rejects others" {
+    assert http_types.method_from_str("get") == Option.Some("GET")
+    assert http_types.method_from_str("QUERY") == Option.Some("QUERY")
+    assert http_types.method_from_str("BREW") == Option.None
+}

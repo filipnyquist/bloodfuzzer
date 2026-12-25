@@ -1,0 +1,116 @@
+/// Literal keyword substitution and request template rendering.
+namespace bloodfuzzer.template;
+
+/// A bad `Name: Value` header string.
+pub struct HeaderError {
+    pub message: str,
+}
+
+/// Parses `Name: Value`, trimming surrounding whitespace and rejecting empty names or CR/LF.
+pub fn parse_header(raw: str) -> (str, str) fails { HeaderError } {
+    let at: u64 = try {
+        raw.find(":")?
+    } catch {
+        std.NotFound { .. } => fail HeaderError { message: "header must be 'Name: Value': '$raw'" },
+    }
+    let name: str = raw[0u64..at].trim()
+    let value: str = raw[at + 1u64..raw.len()].trim()
+    if name.is_empty() {
+        fail HeaderError { message: "empty header name in '$raw'" }
+    }
+    if name.contains("\r") || name.contains("\n") || value.contains("\r") || value.contains("\n") {
+        fail HeaderError { message: "header contains CR/LF: '$raw'" }
+    }
+    (name, value)
+}
+
+/// Replaces every literal occurrence of `keyword` in `tpl` with `value`.
+pub fn substitute(tpl: str, keyword: str, value: str) -> str {
+    if keyword.is_empty() {
+        return tpl.clone()
+    }
+    let out: str = ""
+    let at: u64 = 0u64
+    loop {
+        let hit: Option<u64> = try {
+            Option.Some(tpl.find_from(keyword, at)?)
+        } catch {
+            std.NotFound { .. } => Option.None,
+        }
+        match hit {
+            Option.None => {
+                if at < tpl.len() {
+                    out.push(tpl[at..tpl.len()])
+                }
+                break
+            },
+            Option.Some(off) => {
+                if off > at {
+                    out.push(tpl[at..off])
+                }
+                out.push(value)
+                at = off + keyword.len()
+            },
+        }
+    }
+    out
+}
+
+/// The template fields and keyword used to render each request.
+pub struct RequestTemplate {
+    pub method: str,
+    pub url_template: str,
+    pub headers: Vec<(str, str)>,
+    pub body_template: str,
+    pub keyword: str,
+}
+
+/// Renders one request for `input`.
+pub fn RequestTemplate.render(t: RequestTemplate, input: str) -> bloodfuzzer.http_types.Request {
+    let headers: Vec<(str, str)> = []
+    let has_ct: bool = false
+    for i in 0..t.headers.len() {
+        let name: str = t.headers[i].0.clone()
+        let value: str = substitute(t.headers[i].1, t.keyword, input)
+        if std.text.eq_ignore_ascii_case(name, "content-type") {
+            has_ct = true
+        }
+        headers.push((name, value))
+    }
+    let url: str = substitute(t.url_template, t.keyword, input)
+    let body: str = substitute(t.body_template, t.keyword, input)
+    if !body.is_empty() && !has_ct {
+        headers.push(("Content-Type", "application/x-www-form-urlencoded"))
+    }
+    bloodfuzzer.http_types.Request {
+        method: t.method.clone(),
+        url,
+        headers,
+        body,
+    }
+}
+
+/// The authority host (`host` or `host:port`) from `url`; empty when malformed.
+pub fn host_of_url(url: str) -> str {
+    let start: u64 = try {
+        url.find("://")? + 3u64
+    } catch {
+        std.NotFound { .. } => 0u64,
+    }
+    let rest: str = url[start..url.len()]
+    let end: u64 = std.num.min<u64>(rest.find("/") ?? rest.len(), std.num.min<u64>(rest.find("?") ?? rest.len(), rest.find("#") ?? rest.len()))
+    let authority: str = rest[0u64..end]
+    let at: u64 = 0u64
+    loop {
+        let hit: Option<u64> = try {
+            Option.Some(authority.find_from("@", at)?)
+        } catch {
+            std.NotFound { .. } => Option.None,
+        }
+        match hit {
+            Option.Some(pos) => { at = pos + 1u64 },
+            Option.None => break,
+        }
+    }
+    if at >= authority.len() { "" } else { authority[at..authority.len()].clone() }
+}
