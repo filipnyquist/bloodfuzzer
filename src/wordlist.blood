@@ -1,0 +1,106 @@
+/// Streaming wordlist reader producing bounded batches of valid UTF-8 lines.
+namespace bloodfuzzer.wordlist;
+
+/// Counts of processed and skipped lines.
+pub struct WordlistStats {
+    pub lines: u64,
+    pub malformed: u64,
+}
+
+priv struct BatchState {
+    batch: Vec<str>,
+    lines: u64,
+    malformed: u64,
+}
+
+/// Appends one raw line (already split at LF, not yet trimmed of CR). Returns true to stop.
+priv fn push_raw_line(
+    mut st: BatchState,
+    raw: [u8],
+    batch_size: u64,
+    body: |Vec<str>| -> bool from {},
+) -> bool {
+    let n: u64 = raw.len()
+    let len: u64 = if n > 0u64 && raw[n - 1u64] == '\r' { n - 1u64 } else { n }
+    if len == 0u64 {
+        return false
+    }
+    let text: str = try {
+        std.text.from_utf8_slice(raw[0u64..len])?
+    } catch {
+        std.Malformed { .. } => {
+            st.malformed += 1u64
+            return false
+        },
+    }
+    st.lines += 1u64
+    st.batch.push(text)
+    if st.batch.len() >= batch_size {
+        let keep_going: bool = body(st.batch)
+        st.batch.clear()
+        return !keep_going
+    }
+    false
+}
+
+/// Reads `path` incrementally and calls `body` with up to `batch_size` non-empty lines at a time.
+/// The callback returns false to stop reading early. Malformed UTF-8 lines are skipped and counted.
+pub fn for_each_batch(
+    path: str,
+    batch_size: u64,
+    body: |Vec<str>| -> bool from {},
+) -> WordlistStats needs { std.sys.Fs } fails { std.sys.IoError } requires batch_size > 0u64 {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65_536u64)
+    let pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    let st: BatchState = BatchState { batch: [], lines: 0u64, malformed: 0u64 }
+    let stopped: bool = false
+    let eof: bool = false
+    while !eof && !stopped {
+        chunk.clear()
+        let n: u64 = std.sys.Fs.read_some(fd, mut chunk)?
+        if n == 0u64 {
+            eof = true
+        } else {
+            pending.push_bytes(chunk.view_of())
+        }
+        let start: u64 = 0u64
+        loop {
+            let view: [u8] = pending.view_of()
+            let at: u64 = std.bytes.find_byte(view, start, view.len(), '\n')
+            if at >= view.len() {
+                break
+            }
+            let line: [u8] = view[start..at]
+            if push_raw_line(mut st, line, batch_size, body) {
+                stopped = true
+                break
+            }
+            start = at + 1u64
+        }
+        if stopped {
+            break
+        }
+        let total: u64 = pending.len()
+        if start > 0u64 {
+            let rest: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total - start)
+            if start < total {
+                rest.push_bytes(pending.view_of()[start..total])
+            }
+            pending = rest
+        }
+        if eof && pending.len() > 0u64 {
+            let last: [u8] = pending.view_of()
+            if push_raw_line(mut st, last, batch_size, body) {
+                stopped = true
+            }
+            pending.clear()
+        }
+    }
+    if !stopped && st.batch.len() > 0u64 {
+        let _ = body(st.batch)
+        st.batch.clear()
+    }
+    WordlistStats { lines: st.lines, malformed: st.malformed }
+}
