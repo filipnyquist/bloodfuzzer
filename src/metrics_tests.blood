@@ -1,0 +1,18 @@
+namespace bloodfuzzer;
+
+test "empty body counts as one word and one line" {
+    assert metrics.count_words([]) == 1
+    assert metrics.count_lines([]) == 1
+}
+
+test "words count space bytes plus one and lines count LF bytes plus one" {
+    let body = std.bytes.of_str("hello world\nsecond line\n")
+    assert metrics.count_words(body.view_of()) == 3
+    assert metrics.count_lines(body.view_of()) == 3
+}
+
+test "no spaces or newlines" {
+    let body = std.bytes.of_str("abc")
+    assert metrics.count_words(body.view_of()) == 1
+    assert metrics.count_lines(body.view_of()) == 1
+}

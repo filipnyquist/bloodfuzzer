@@ -1,0 +1,24 @@
+/// Response body metrics matching ffuf's word and line counting.
+namespace bloodfuzzer.metrics;
+
+/// Spaces in `body` plus one.
+pub fn count_words(body: [u8]) -> u64 {
+    let n: u64 = 1u64
+    for i in 0..body.len() {
+        if body[i] == ' ' {
+            n += 1u64
+        }
+    }
+    n
+}
+
+/// Newlines in `body` plus one.
+pub fn count_lines(body: [u8]) -> u64 {
+    let n: u64 = 1u64
+    for i in 0..body.len() {
+        if body[i] == '\n' {
+            n += 1u64
+        }
+    }
+    n
+}

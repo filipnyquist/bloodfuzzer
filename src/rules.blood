@@ -1,0 +1,212 @@
+/// Matchers and filters over status, size, words, and lines.
+namespace bloodfuzzer.rules;
+
+/// How multiple matcher or filter dimensions combine.
+@derive(std.Eq, std.Copy, cli.Value)
+pub enum SetMode {
+    Or,
+    And,
+}
+
+/// Whether a response is kept or dropped by the rules.
+@derive(std.Eq, std.Copy)
+pub enum Decision {
+    Match,
+    Filtered,
+}
+
+/// A malformed matcher/filter range spec.
+pub struct SpecError {
+    pub message: str,
+}
+
+/// One or more inclusive u64 ranges, parsed from `a,b-c,...`.
+pub struct RangeSpec {
+    priv ranges: Vec<(u64, u64)>,
+}
+
+/// Parses `text` as comma-separated values and `a-b` inclusive ranges.
+pub fn RangeSpec.parse(text: str) -> RangeSpec fails { SpecError } {
+    if text.is_empty() {
+        fail SpecError { message: "empty range spec" }
+    }
+    let out: Vec<(u64, u64)> = []
+    for part in text.split(",") {
+        let tok: str = part.trim()
+        if tok.is_empty() {
+            fail SpecError { message: "empty item in range spec '$text'" }
+        }
+        let dash: Option<u64> = try { Option.Some(tok.find("-")?) } catch { std.NotFound { .. } => Option.None }
+        match dash {
+            Option.None => {
+                let v: u64 = try {
+                    std.num.parse_u64(tok)?
+                } catch {
+                    std.Malformed { .. } => fail SpecError { message: "bad number '$tok' in range spec" },
+                    std.Overflow { .. } => fail SpecError { message: "number too large '$tok' in range spec" },
+                }
+                out.push((v, v))
+            },
+            Option.Some(at) => {
+                if at == 0u64 || at + 1u64 >= tok.len() {
+                    fail SpecError { message: "bad range '$tok'" }
+                }
+                let lo_s: str = tok[0u64..at]
+                let hi_s: str = tok[at + 1u64..tok.len()]
+                let lo: u64 = try {
+                    std.num.parse_u64(lo_s)?
+                } catch {
+                    std.Malformed { .. } => fail SpecError { message: "bad range start '$lo_s'" },
+                    std.Overflow { .. } => fail SpecError { message: "range start too large '$lo_s'" },
+                }
+                let hi: u64 = try {
+                    std.num.parse_u64(hi_s)?
+                } catch {
+                    std.Malformed { .. } => fail SpecError { message: "bad range end '$hi_s'" },
+                    std.Overflow { .. } => fail SpecError { message: "range end too large '$hi_s'" },
+                }
+                if lo > hi {
+                    fail SpecError { message: "range starts after it ends '$tok'" }
+                }
+                out.push((lo, hi))
+            },
+        }
+    }
+    RangeSpec { ranges: out }
+}
+
+/// Whether any parsed range contains `v`.
+pub fn RangeSpec.contains(s: RangeSpec, v: u64) -> bool {
+    for i in 0..s.ranges.len() {
+        if v >= s.ranges[i].0 && v <= s.ranges[i].1 {
+            return true
+        }
+    }
+    false
+}
+
+/// Positive matcher dimensions. Empty fields mean the dimension is absent.
+pub struct MatcherSet {
+    pub status: Option<RangeSpec> = Option.None,
+    pub size: Option<RangeSpec> = Option.None,
+    pub words: Option<RangeSpec> = Option.None,
+    pub lines: Option<RangeSpec> = Option.None,
+}
+
+/// ffuf's default status matcher: 200-299,301,302,307,401,403,405,500.
+pub fn MatcherSet.default_status() -> MatcherSet {
+    let spec = RangeSpec {
+        ranges: [
+            (200u64, 299u64),
+            (301u64, 301u64),
+            (302u64, 302u64),
+            (307u64, 307u64),
+            (401u64, 401u64),
+            (403u64, 403u64),
+            (405u64, 405u64),
+            (500u64, 500u64),
+        ],
+    }
+    MatcherSet { status: Option.Some(spec) }
+}
+
+/// Whether no matcher dimension is set.
+pub fn MatcherSet.is_empty(m: MatcherSet) -> bool {
+    m.status is Option.None && m.size is Option.None && m.words is Option.None && m.lines is Option.None
+}
+
+/// Whether the status matcher accepts `status`.
+pub fn MatcherSet.contains_status(m: MatcherSet, status: u16) -> bool {
+    match m.status {
+        Option.Some(spec) => spec.contains(status.to_u64()),
+        Option.None => false,
+    }
+}
+
+/// Negative filter dimensions. Empty fields mean the dimension is absent.
+pub struct FilterSet {
+    pub status: Option<RangeSpec> = Option.None,
+    pub size: Option<RangeSpec> = Option.None,
+    pub words: Option<RangeSpec> = Option.None,
+    pub lines: Option<RangeSpec> = Option.None,
+}
+
+priv fn filter_status_hit(f: FilterSet, status: u16) -> bool {
+    match f.status {
+        Option.Some(spec) => spec.contains(status.to_u64()),
+        Option.None => false,
+    }
+}
+
+priv fn filter_value_hit(spec_opt: Option<RangeSpec>, v: u64) -> bool {
+    match spec_opt {
+        Option.Some(spec) => spec.contains(v),
+        Option.None => false,
+    }
+}
+
+/// Evaluates matchers and filters. Matchers without any dimension match; filters without any
+/// dimension do not exclude.
+pub fn evaluate(
+    m: MatcherSet,
+    f: FilterSet,
+    mmode: SetMode,
+    fmode: SetMode,
+    status: u16,
+    length: u64,
+    words: u64,
+    lines: u64,
+) -> Decision {
+    let m_status: bool = match m.status {
+        Option.Some(spec) => spec.contains(status.to_u64()),
+        Option.None => false,
+    }
+    let m_size: bool = filter_value_hit(m.size, length)
+    let m_words: bool = filter_value_hit(m.words, words)
+    let m_lines: bool = filter_value_hit(m.lines, lines)
+    let matched: bool = if m.status is Option.None && m.size is Option.None && m.words is Option.None && m.lines is Option.None {
+        true
+    } else if mmode is SetMode.Or {
+        m_status || m_size || m_words || m_lines
+    } else {
+        (m.status is Option.None || m_status)
+            && (m.size is Option.None || m_size)
+            && (m.words is Option.None || m_words)
+            && (m.lines is Option.None || m_lines)
+    }
+    if !matched {
+        return Decision.Filtered
+    }
+    let f_status: bool = filter_status_hit(f, status)
+    let f_size: bool = filter_value_hit(f.size, length)
+    let f_words: bool = filter_value_hit(f.words, words)
+    let f_lines: bool = filter_value_hit(f.lines, lines)
+    let any_filter: bool = f.status is Option.Some(_) || f.size is Option.Some(_) || f.words is Option.Some(_) || f.lines is Option.Some(_)
+    let excluded: bool = if !any_filter {
+        false
+    } else if fmode is SetMode.Or {
+        f_status || f_size || f_words || f_lines
+    } else {
+        (f.status is Option.None || f_status)
+            && (f.size is Option.None || f_size)
+            && (f.words is Option.None || f_words)
+            && (f.lines is Option.None || f_lines)
+    }
+    if excluded {
+        Decision.Filtered
+    } else {
+        Decision.Match
+    }
+}
+
+/// Engine-facing rule evaluation service.
+pub shareable service Rules {
+    fn decide(status: u16, length: u64, words: u64, lines: u64) -> Decision;
+}
+
+/// Fixed rule set layer.
+pub layer Rules.Fixed(m: MatcherSet, f: FilterSet, mmode: SetMode, fmode: SetMode): Rules {
+    fn decide(status: u16, length: u64, words: u64, lines: u64) -> Decision {
+        evaluate(m, f, mmode, fmode, status, length, words, lines)
+    }
+}
