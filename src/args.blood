@@ -1,0 +1,53 @@
+/// ffuf-style command-line surface for bloodfuzzer.
+namespace bloodfuzzer.args;
+
+@derive(cli.Command)
+@cli.Command(name: "bloodfuzzer", about: "Fast URL path fuzzer", version: "0.1.0")
+pub struct Args {
+    @cli.Command(short: "u", help: "Target URL template containing FUZZ")
+    pub url: str,
+    @cli.Command(short: "w", help: "Wordlist FILE or FILE:KEYWORD")
+    pub wordlist: str,
+    @cli.Command(short: "X", default: "GET", help: "HTTP method")
+    pub method: str,
+    @cli.Command(short: "H", help: "Header 'Name: Value' (repeatable)")
+    pub headers: Vec<str>,
+    @cli.Command(short: "b", help: "Cookie header value")
+    pub cookie: Option<str>,
+    @cli.Command(short: "d", default: "", help: "Request body template")
+    pub data: str,
+    @cli.Command(short: "t", default: "40", help: "Concurrent workers")
+    pub threads: u64,
+    @cli.Command(alias: "-rate", default: "0", help: "Global requests/sec cap (0 = unlimited)")
+    pub rate: u64,
+    @cli.Command(alias: "-timeout", default: "10", help: "Per-request timeout in seconds")
+    pub timeout: u64,
+    @cli.Command(alias: "-mc", help: "Match status codes/ranges")
+    pub mc: Option<str>,
+    @cli.Command(alias: "-ms", help: "Match response sizes")
+    pub ms: Option<str>,
+    @cli.Command(alias: "-mw", help: "Match word counts")
+    pub mw: Option<str>,
+    @cli.Command(alias: "-ml", help: "Match line counts")
+    pub ml: Option<str>,
+    @cli.Command(alias: "-fc", help: "Filter status codes/ranges")
+    pub fc: Option<str>,
+    @cli.Command(alias: "-fs", help: "Filter response sizes")
+    pub fs: Option<str>,
+    @cli.Command(alias: "-fw", help: "Filter word counts")
+    pub fw: Option<str>,
+    @cli.Command(alias: "-fl", help: "Filter line counts")
+    pub fl: Option<str>,
+    @cli.Command(alias: "-mmode", default: "or", help: "Matcher set operator: or|and")
+    pub mode: bloodfuzzer.rules.SetMode,
+    @cli.Command(alias: "-fmode", default: "or", help: "Filter set operator: or|and")
+    pub fmode: bloodfuzzer.rules.SetMode,
+    @cli.Command(alias: "-json", help: "Newline-delimited JSON to stdout")
+    pub json: bool,
+    @cli.Command(short: "o", help: "Write report file")
+    pub output: Option<str>,
+    @cli.Command(alias: "-of", help: "Report format: json|csv (requires -o)")
+    pub of: Option<bloodfuzzer.config.OutputFormat>,
+    @cli.Command(short: "s", help: "Silent mode")
+    pub silent: bool,
+}

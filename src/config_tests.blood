@@ -1,0 +1,77 @@
+namespace bloodfuzzer;
+
+priv fn cfg_of(argv: Vec<str>) -> config.Config fails { config.ConfigError } {
+    let a = cli.parse<args.Args>(argv) ?? fail config.ConfigError { message: "cli parse failed" }
+    config.from_args(a)?
+}
+
+priv fn cfg_is_error(argv: Vec<str>) -> bool {
+    try {
+        let _ = cfg_of(argv)?
+        false
+    } catch {
+        config.ConfigError { .. } => true,
+    }
+}
+
+test "config defaults and default matcher" {
+    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list"])?
+    assert c.url_template == "http://x/FUZZ"
+    assert c.wordlist_path == "list" && c.keyword == "FUZZ"
+    assert c.method == "GET" && c.threads == 40u64 && c.rate == 0u64 && c.timeout_ms == 10_000u64
+    assert c.matchers.contains_status(200u16) && !c.matchers.contains_status(404u16)
+    assert c.filters.status is Option.None
+    assert !c.json && !c.silent
+    assert c.output_path is Option.None && c.output_format is config.OutputFormat.Json
+}
+
+test "any matcher flag replaces the default status matcher" {
+    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-ms", "10-20"])?
+    assert c.matchers.status is Option.None
+    assert c.matchers.size is Option.Some(_)
+    assert c.matchers.is_empty() == false
+}
+
+test "filters, modes, headers, cookie, and body parse" {
+    let c = cfg_of([
+        "-u", "http://x/FUZZ", "-w", "list", "-H", "A: 1", "-H", "B: two:three",
+        "-b", "s=1", "-d", "v=FUZZ", "-X", "post", "-fs", "404", "-fl", "1-3",
+        "-mmode", "and", "-fmode", "and",
+    ])?
+    assert c.method == "POST"
+    assert c.headers.len() == 3u64
+    assert c.headers[0].0 == "A" && c.headers[0].1 == "1"
+    assert c.headers[1].0 == "B" && c.headers[1].1 == "two:three"
+    assert c.headers[2].0 == "Cookie" && c.headers[2].1 == "s=1"
+    assert c.body_template == "v=FUZZ"
+    assert c.filters.size is Option.Some(_) && c.filters.lines is Option.Some(_)
+    assert c.mmode == rules.SetMode.And && c.fmode == rules.SetMode.And
+}
+
+test "wordlist path and custom keyword split at the last colon" {
+    let c1 = cfg_of(["-u", "http://x/WORD", "-w", "list:WORD"])?
+    assert c1.wordlist_path == "list" && c1.keyword == "WORD"
+    let c2 = cfg_of(["-u", "http://x/FUZZ?a=1", "-w", "lists/common.txt"])?
+    assert c2.wordlist_path == "lists/common.txt" && c2.keyword == "FUZZ"
+    let c3 = cfg_of(["-u", "http://x/WORD", "-w", "dir/a:b.txt:WORD"])?
+    assert c3.wordlist_path == "dir/a:b.txt" && c3.keyword == "WORD"
+    assert cfg_is_error(["-u", "http://x/WORD", "-w", "list:"])
+}
+
+test "output format requires output path and parses csv" {
+    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-o", "out.csv", "-of", "csv"])?
+    assert c.output_path is Option.Some(_) && c.output_format is config.OutputFormat.Csv
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-of", "csv"])
+}
+
+test "invalid values produce config errors" {
+    assert cfg_is_error(["-u", "http://x/none", "-w", "list"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-t", "0"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-timeout", "0"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-X", "BREW"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-mc", "abc"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-fs", "9-2"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "NoColon"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Bad Name: x"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-b", "a\rb"])
+}

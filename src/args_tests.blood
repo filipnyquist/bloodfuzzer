@@ -1,0 +1,20 @@
+namespace bloodfuzzer;
+
+test "parses ffuf-style core flags" {
+    let a = cli.parse<args.Args>([
+        "-u", "http://x/FUZZ", "-w", "list", "-H", "A: 1", "-H", "B: 2",
+        "-t", "8", "-rate", "50", "-mc", "200,300-304", "-mmode", "and",
+        "-json", "-of", "csv", "-o", "out.csv",
+    ])?
+    assert a.url == "http://x/FUZZ" && a.wordlist == "list" && a.headers.len() == 2u64
+    assert a.threads == 8u64 && a.rate == 50u64 && a.json && a.mode == rules.SetMode.And
+    assert a.of is Option.Some(_) && a.output is Option.Some(_)
+}
+
+test "args defaults" {
+    let a = cli.parse<args.Args>(["-u", "http://x/FUZZ", "-w", "list"])?
+    assert a.method == "GET" && a.threads == 40u64 && a.rate == 0u64 && a.timeout == 10u64
+    assert !a.json && !a.silent && a.headers.len() == 0u64
+    assert a.cookie is Option.None && a.output is Option.None && a.of is Option.None
+    assert a.mode == rules.SetMode.Or && a.fmode == rules.SetMode.Or
+}

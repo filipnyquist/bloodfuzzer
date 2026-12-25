@@ -1,0 +1,172 @@
+/// Normalized run configuration and validation from CLI arguments.
+namespace bloodfuzzer.config;
+
+/// Report file format.
+@derive(std.Eq, std.Copy, cli.Value)
+pub enum OutputFormat {
+    Json,
+    Csv,
+}
+
+/// Invalid configuration or CLI value.
+pub struct ConfigError {
+    pub message: str,
+}
+
+/// Fully validated run configuration.
+pub struct Config {
+    pub url_template: str,
+    pub wordlist_path: str,
+    pub keyword: str,
+    pub method: str,
+    pub headers: Vec<(str, str)>,
+    pub body_template: str,
+    pub threads: u64,
+    pub rate: u64,
+    pub timeout_ms: u64,
+    pub matchers: bloodfuzzer.rules.MatcherSet,
+    pub filters: bloodfuzzer.rules.FilterSet,
+    pub mmode: bloodfuzzer.rules.SetMode,
+    pub fmode: bloodfuzzer.rules.SetMode,
+    pub json: bool,
+    pub silent: bool,
+    pub output_path: Option<str>,
+    pub output_format: OutputFormat,
+}
+
+priv fn split_wordlist(raw: str) -> (str, str) fails { ConfigError } {
+    let at: Option<u64> = Option.None
+    let from: u64 = 0u64
+    loop {
+        let hit: Option<u64> = try {
+            Option.Some(raw.find_from(":", from)?)
+        } catch {
+            std.NotFound { .. } => Option.None,
+        }
+        match hit {
+            Option.None => break,
+            Option.Some(pos) => {
+                at = Option.Some(pos)
+                from = pos + 1u64
+            },
+        }
+    }
+    match at {
+        Option.None => (raw.clone(), "FUZZ"),
+        Option.Some(pos) => {
+            if pos == 0u64 {
+                fail ConfigError { message: "wordlist path is empty in '$raw'" }
+            }
+            if pos + 1u64 == raw.len() {
+                fail ConfigError { message: "empty keyword after ':' in '$raw'" }
+            }
+            (raw[0u64..pos].clone(), raw[pos + 1u64..raw.len()].clone())
+        },
+    }
+}
+
+priv fn parse_range_opt(opt: Option<str>, flag: str) -> Option<bloodfuzzer.rules.RangeSpec> fails { ConfigError } {
+    match opt {
+        Option.None => Option.None,
+        Option.Some(text) => {
+            let spec: bloodfuzzer.rules.RangeSpec = try {
+                bloodfuzzer.rules.RangeSpec.parse(text)?
+            } catch {
+                bloodfuzzer.rules.SpecError { message } => fail ConfigError { message: "$flag: $message" },
+            }
+            Option.Some(spec)
+        },
+    }
+}
+
+/// Validates `a` and builds a `Config` or fails with the first problem.
+pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
+    if a.threads == 0u64 {
+        fail ConfigError { message: "-t must be at least 1" }
+    }
+    if a.timeout == 0u64 {
+        fail ConfigError { message: "-timeout must be at least 1 second" }
+    }
+    let (wordlist_path, keyword): (str, str) = split_wordlist(a.wordlist.clone())?
+    if !a.url.contains(keyword) {
+        fail ConfigError { message: "URL must contain the keyword '$keyword'" }
+    }
+    let method: str = match bloodfuzzer.http_types.method_from_str(a.method.clone()) {
+        Option.Some(m) => m,
+        Option.None => fail ConfigError { message: "unsupported HTTP method '${a.method}'" },
+    }
+    let headers: Vec<(str, str)> = []
+    for i in 0..a.headers.len() {
+        let (name, value): (str, str) = try {
+            bloodfuzzer.template.parse_header(a.headers[i].clone())?
+        } catch {
+            bloodfuzzer.template.HeaderError { message } => fail ConfigError { message },
+        }
+        if !http.is_valid_header(name.clone(), value.clone()) {
+            fail ConfigError { message: "invalid header '${a.headers[i]}'" }
+        }
+        headers.push((name, value))
+    }
+    match a.cookie {
+        Option.Some(c) => {
+            if !http.is_valid_header("Cookie", c.clone()) {
+                fail ConfigError { message: "invalid cookie value" }
+            }
+            headers.push(("Cookie", c.clone()))
+        },
+        Option.None => (),
+    }
+    let mc = parse_range_opt(a.mc.clone(), "-mc")?
+    let ms = parse_range_opt(a.ms.clone(), "-ms")?
+    let mw = parse_range_opt(a.mw.clone(), "-mw")?
+    let ml = parse_range_opt(a.ml.clone(), "-ml")?
+    let matchers: bloodfuzzer.rules.MatcherSet = bloodfuzzer.rules.MatcherSet { status: mc, size: ms, words: mw, lines: ml }
+    let matchers: bloodfuzzer.rules.MatcherSet = if matchers.is_empty() {
+        bloodfuzzer.rules.MatcherSet.default_status()
+    } else {
+        matchers
+    }
+    let filters: bloodfuzzer.rules.FilterSet = bloodfuzzer.rules.FilterSet {
+        status: parse_range_opt(a.fc.clone(), "-fc")?,
+        size: parse_range_opt(a.fs.clone(), "-fs")?,
+        words: parse_range_opt(a.fw.clone(), "-fw")?,
+        lines: parse_range_opt(a.fl.clone(), "-fl")?,
+    }
+    let output_path: Option<str> = match a.output {
+        Option.Some(p) => {
+            if p.is_empty() {
+                fail ConfigError { message: "-o path is empty" }
+            }
+            Option.Some(p.clone())
+        },
+        Option.None => Option.None,
+    }
+    let output_format: OutputFormat = match a.of {
+        Option.Some(fmt) => {
+            if output_path is Option.None {
+                fail ConfigError { message: "-of requires -o" }
+            }
+            fmt
+        },
+        Option.None => OutputFormat.Json,
+    }
+    Config {
+        url_template: a.url.clone(),
+        wordlist_path,
+        keyword,
+        method,
+        headers,
+        body_template: a.data.clone(),
+        threads: a.threads,
+        rate: a.rate,
+        timeout_ms: a.timeout * 1_000u64,
+        matchers,
+        filters,
+        mmode: a.mode,
+        fmode: a.fmode,
+        json: a.json,
+        silent: a.silent,
+        output_path,
+        output_format,
+    }
+}
