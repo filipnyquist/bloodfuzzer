@@ -1,0 +1,8 @@
+/// bloodfuzzer: a fast URL path fuzzer.
+namespace bloodfuzzer;
+
+pub const VERSION: str = "0.1.0";
+
+pub fn main() -> u8 {
+    0
+}

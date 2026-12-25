@@ -1,0 +1,5 @@
+namespace bloodfuzzer;
+
+test "version is set" {
+    assert VERSION == "0.1.0"
+}
