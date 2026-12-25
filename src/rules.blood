@@ -157,10 +157,7 @@ pub fn evaluate(
     words: u64,
     lines: u64,
 ) -> Decision {
-    let m_status: bool = match m.status {
-        Option.Some(spec) => spec.contains(status.to_u64()),
-        Option.None => false,
-    }
+    let m_status: bool = m.contains_status(status)
     let m_size: bool = filter_value_hit(m.size, length)
     let m_words: bool = filter_value_hit(m.words, words)
     let m_lines: bool = filter_value_hit(m.lines, lines)

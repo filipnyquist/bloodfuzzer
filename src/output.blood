@@ -20,9 +20,9 @@ priv fn write_result_fields(
     w.field_u64("length", row.length)
     w.field_u64("words", row.words)
     w.field_u64("lines", row.lines)
-    w.field_str("content-type", row.content_type.clone())
-    w.field_str("redirectlocation", row.redirect_location.clone())
-    w.field_str("url", row.url.clone())
+    w.field_str("content-type", row.content_type)
+    w.field_str("redirectlocation", row.redirect_location)
+    w.field_str("url", row.url)
     w.field_u64("duration", row.duration_ns)
     w.field_str("host", bloodfuzzer.template.host_of_url(row.url))
 }
@@ -91,17 +91,8 @@ priv fn csv_field(s: str) -> str {
     if !needs {
         return s.clone()
     }
-    let out: str = ""
-    out.push("\"")
-    for i in 0..s.len() {
-        let b: u8 = s.byte(i)
-        if b == '"' {
-            out.push("\"")
-        }
-        out.push_byte(b)
-    }
-    out.push("\"")
-    out
+    let escaped: str = s.replace("\"", "\"\"")
+    "\"${escaped}\""
 }
 
 /// CSV report containing matched results only.
@@ -109,13 +100,13 @@ pub fn format_report_csv(rows: Vec<bloodfuzzer.engine.ResultRow>) -> str {
     let out: str = "input,url,status,length,words,lines,content-type,redirectlocation,duration\n"
     for i in 0..rows.len() {
         let r = rows[i]
-        out.push(csv_field(r.input.clone()))
+        out.push(csv_field(r.input))
         out.push(",")
-        out.push(csv_field(r.url.clone()))
+        out.push(csv_field(r.url))
         out.push(",${r.status},${r.length},${r.words},${r.lines},")
-        out.push(csv_field(r.content_type.clone()))
+        out.push(csv_field(r.content_type))
         out.push(",")
-        out.push(csv_field(r.redirect_location.clone()))
+        out.push(csv_field(r.redirect_location))
         out.push(",${r.duration_ns}\n")
     }
     out
@@ -187,9 +178,9 @@ pub fn Reporter.on_event(mut r: Reporter, ev: bloodfuzzer.engine.RunEvent) -> bo
         bloodfuzzer.engine.RunEvent.Result { row } => {
             let owned: bloodfuzzer.engine.ResultRow = row.clone()
             let line: str = if r.json {
-                "${format_json_line(owned.clone(), r.keyword.clone())}\n"
+                "${format_json_line(owned, r.keyword)}\n"
             } else {
-                "${format_human_row(owned.clone())}\n"
+                "${format_human_row(owned)}\n"
             }
             r.matches.push(owned)
             write_stdout(line)
@@ -217,7 +208,7 @@ pub fn Reporter.finish(mut r: Reporter, stats: bloodfuzzer.engine.Stats) -> u8 n
                 a.position.cmp(b.position)
             })
             let content: str = if r.output_format is bloodfuzzer.config.OutputFormat.Csv {
-                format_report_csv(r.matches.clone())
+                format_report_csv(r.matches)
             } else {
                 let cfg = bloodfuzzer.config.Config {
                     url_template: r.url_template.clone(),
@@ -238,10 +229,10 @@ pub fn Reporter.finish(mut r: Reporter, stats: bloodfuzzer.engine.Stats) -> u8 n
                     output_path: Option.Some(path.clone()),
                     output_format: r.output_format,
                 }
-                format_report_json(cfg, stats, r.matches.clone(), r.errors.clone(), r.errors_truncated)
+                format_report_json(cfg, stats, r.matches, r.errors, r.errors_truncated)
             }
             try {
-                std.sys.Fs.write_atomic(path.clone(), content)?
+                std.sys.Fs.write_atomic(path, content)?
                 0u8
             } catch {
                 std.sys.IoError { .. } => {

@@ -2,6 +2,7 @@
 namespace bloodfuzzer.wordlist;
 
 /// Counts of processed and skipped lines.
+@derive(Copy)
 pub struct WordlistStats {
     pub lines: u64,
     pub malformed: u64,

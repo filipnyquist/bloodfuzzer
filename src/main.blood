@@ -4,5 +4,148 @@ namespace bloodfuzzer;
 pub const VERSION: str = "0.1.0";
 
 pub fn main() -> u8 {
-    0
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let parsed: args.Args = try {
+            cli.parse<args.Args>(std.os.args())?
+        } catch {
+            u => return cli.report(u),
+        }
+        run_all(parsed)
+    }
+}
+
+priv fn reactor_config(threads: u64) -> http.ClientReactorConfig {
+    http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+        .with_max_conns_per_host(threads)
+        .with_max_idle_per_host(threads)
+        .with_max_idle_total(threads)
+}
+
+priv fn run_all(parsed: args.Args) -> u8 needs {
+    std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks,
+} {
+    let cfg: config.Config = try {
+        config.from_args(parsed)?
+    } catch {
+        config.ConfigError { message } => {
+            std.sys.Stdio.eprintln("bloodfuzzer: $message")
+            return 2u8
+        },
+    }
+    let path: str = cfg.wordlist_path.clone()
+    let threads: u64 = cfg.threads
+    let rate: u64 = cfg.rate
+    let timeout_ms: u64 = cfg.timeout_ms
+    let json: bool = cfg.json
+    let silent: bool = cfg.silent
+    let mmode: rules.SetMode = cfg.mmode
+    let fmode: rules.SetMode = cfg.fmode
+    let matchers: rules.MatcherSet = cfg.matchers.clone()
+    let filters: rules.FilterSet = cfg.filters.clone()
+    let tpl: template.RequestTemplate = template.RequestTemplate {
+        method: cfg.method.clone(),
+        url_template: cfg.url_template.clone(),
+        headers: cfg.headers.clone(),
+        body_template: cfg.body_template.clone(),
+        keyword: cfg.keyword.clone(),
+    }
+    let engine_cfg: engine.EngineConfig = engine.EngineConfig {
+        threads,
+        batch_size: engine.batch_size_for(threads),
+    }
+    let reactor: http.ClientReactorConfig = reactor_config(threads)
+    let rep: output.Reporter = output.Reporter.new(cfg)
+    if !json && !silent {
+        std.sys.Stdio.eprintln("bloodfuzzer v${VERSION} | ${tpl.url_template} | threads=${threads} rate=${rate}")
+    }
+    provide { http.DnsLookup } {
+        provide { http.Client.Reactor(reactor) } {
+            provide { http_types.Transport.Http(timeout_ms) } {
+                provide { pacer.Pacer.Live(rate) } {
+                    provide { rules.Rules.Fixed(matchers, filters, mmode, fmode) } {
+                        let watcher_opt: Option<std.sys.SignalWatcher> = try {
+                            Option.Some(signal.open_watcher()?)
+                        } catch {
+                            std.sys.IoError { .. } => Option.None,
+                        }
+                        match watcher_opt {
+                            Option.None => {
+                                let outcome: Result<engine.Stats, std.sys.IoError> = scope {
+                                    let tok = std.tasks.scope_token()
+                                    try {
+                                        std.Result.Ok(engine.run(path.clone(), tpl, engine_cfg, tok, |ev: engine.RunEvent| -> bool {
+                                            rep.on_event(ev)
+                                        })?)
+                                    } catch {
+                                        e => std.Result.Err(e),
+                                    }
+                                }
+                                match outcome {
+                                    std.Result.Ok { value } => rep.finish(value),
+                                    std.Result.Err { .. } => {
+                                        std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
+                                        1u8
+                                    },
+                                }
+                            },
+                            Option.Some(watcher) => {
+                                let ch: std.sync.Channel<std.sys.SignalWatcher> = std.sync.Channel.new<std.sys.SignalWatcher>(1u64)
+                                match ch.send(watcher) {
+                                    std.Result.Ok { .. } => (),
+                                    std.Result.Err { error } => match error {
+                                        std.sync.SendError.Full { item } => { let _ = signal.close_quiet(move item) },
+                                        std.sync.SendError.Closed { item } => { let _ = signal.close_quiet(move item) },
+                                    },
+                                }
+                                let result_code: u8 = scope {
+                                    let tok = std.tasks.scope_token()
+                                    let watcher_task = fork {
+                                        let maybe: Option<std.sys.SignalWatcher> = try {
+                                            Option.Some(ch.recv()?)
+                                        } catch {
+                                            std.sync.ChannelClosed { .. } => Option.None,
+                                        }
+                                        match maybe {
+                                            Option.Some(w) => signal.watch_handle(move w, tok),
+                                            Option.None => 0u32,
+                                        }
+                                    }
+                                    let outcome: Result<engine.Stats, std.sys.IoError> = try {
+                                        std.Result.Ok(engine.run(path.clone(), tpl, engine_cfg, tok, |ev: engine.RunEvent| -> bool {
+                                            rep.on_event(ev)
+                                        })?)
+                                    } catch {
+                                        e => std.Result.Err(e),
+                                    }
+                                    tok.cancel()
+                                    let sig_code: u32 = std.tasks.Task.join_ok(move watcher_task)
+                                    std.sync.Channel.close_drain<std.sys.SignalWatcher>(move ch, |move w: std.sys.SignalWatcher| -> () { let _ = signal.close_quiet(move w) })
+                                    match outcome {
+                                        std.Result.Ok { value } => {
+                                            let finish_code: u8 = rep.finish(value)
+                                            if sig_code != 0u32 {
+                                                sig_code.to_u8()
+                                            } else if finish_code != 0u8 {
+                                                finish_code
+                                            } else {
+                                                0u8
+                                            }
+                                        },
+                                        std.Result.Err { .. } => {
+                                            std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
+                                            if sig_code != 0u32 { sig_code.to_u8() } else { 1u8 }
+                                        },
+                                    }
+                                }
+                                result_code
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1,8 +1,8 @@
 namespace bloodfuzzer;
 
 priv fn write_text_file(dir_path: str, name: str, content: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path: str = std.path.join(dir_path.clone(), name)
-    std.sys.Fs.write(path.clone(), std.bytes.of_str(content))?
+    let path: str = std.path.join(dir_path, name)
+    std.sys.Fs.write(path, std.bytes.of_str(content))?
     path
 }
 
@@ -14,7 +14,7 @@ test "splits CRLF, skips empty lines, keeps unterminated last line, batches at b
         let all: Vec<str> = []
         let batches: Vec<u64> = []
         let stats = wordlist.for_each_batch(path, 2u64, |batch: Vec<str>| -> bool {
-            batches.push(batch.len().clone())
+            batches.push(batch.len())
             for line in batch { all.push(line.clone()) }
             true
         })?
@@ -51,7 +51,7 @@ test "malformed UTF-8 line is skipped and counted" {
         b.push_str("ok\n")
         b.push_bytes([0xffu8, 0xfeu8])
         b.push_str("\nlast\n")
-        std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(move b))?
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move b))?
         let got: Vec<str> = []
         let stats = wordlist.for_each_batch(path, 2u64, |batch: Vec<str>| -> bool {
             for line in batch { got.push(line.clone()) }

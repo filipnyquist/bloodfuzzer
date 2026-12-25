@@ -87,39 +87,39 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
     if a.timeout == 0u64 {
         fail ConfigError { message: "-timeout must be at least 1 second" }
     }
-    let (wordlist_path, keyword): (str, str) = split_wordlist(a.wordlist.clone())?
+    let (wordlist_path, keyword): (str, str) = split_wordlist(a.wordlist)?
     if !a.url.contains(keyword) {
         fail ConfigError { message: "URL must contain the keyword '$keyword'" }
     }
-    let method: str = match bloodfuzzer.http_types.method_from_str(a.method.clone()) {
+    let method: str = match bloodfuzzer.http_types.method_from_str(a.method) {
         Option.Some(m) => m,
         Option.None => fail ConfigError { message: "unsupported HTTP method '${a.method}'" },
     }
     let headers: Vec<(str, str)> = []
     for i in 0..a.headers.len() {
         let (name, value): (str, str) = try {
-            bloodfuzzer.template.parse_header(a.headers[i].clone())?
+            bloodfuzzer.template.parse_header(a.headers[i])?
         } catch {
             bloodfuzzer.template.HeaderError { message } => fail ConfigError { message },
         }
-        if !http.is_valid_header(name.clone(), value.clone()) {
+        if !http.is_valid_header(name, value) {
             fail ConfigError { message: "invalid header '${a.headers[i]}'" }
         }
         headers.push((name, value))
     }
     match a.cookie {
         Option.Some(c) => {
-            if !http.is_valid_header("Cookie", c.clone()) {
+            if !http.is_valid_header("Cookie", c) {
                 fail ConfigError { message: "invalid cookie value" }
             }
             headers.push(("Cookie", c.clone()))
         },
         Option.None => (),
     }
-    let mc = parse_range_opt(a.mc.clone(), "-mc")?
-    let ms = parse_range_opt(a.ms.clone(), "-ms")?
-    let mw = parse_range_opt(a.mw.clone(), "-mw")?
-    let ml = parse_range_opt(a.ml.clone(), "-ml")?
+    let mc = parse_range_opt(a.mc, "-mc")?
+    let ms = parse_range_opt(a.ms, "-ms")?
+    let mw = parse_range_opt(a.mw, "-mw")?
+    let ml = parse_range_opt(a.ml, "-ml")?
     let matchers: bloodfuzzer.rules.MatcherSet = bloodfuzzer.rules.MatcherSet { status: mc, size: ms, words: mw, lines: ml }
     let matchers: bloodfuzzer.rules.MatcherSet = if matchers.is_empty() {
         bloodfuzzer.rules.MatcherSet.default_status()
@@ -127,10 +127,10 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
         matchers
     }
     let filters: bloodfuzzer.rules.FilterSet = bloodfuzzer.rules.FilterSet {
-        status: parse_range_opt(a.fc.clone(), "-fc")?,
-        size: parse_range_opt(a.fs.clone(), "-fs")?,
-        words: parse_range_opt(a.fw.clone(), "-fw")?,
-        lines: parse_range_opt(a.fl.clone(), "-fl")?,
+        status: parse_range_opt(a.fc, "-fc")?,
+        size: parse_range_opt(a.fs, "-fs")?,
+        words: parse_range_opt(a.fw, "-fw")?,
+        lines: parse_range_opt(a.fl, "-fl")?,
     }
     let output_path: Option<str> = match a.output {
         Option.Some(p) => {

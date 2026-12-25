@@ -29,6 +29,7 @@ pub enum RunEvent {
 }
 
 /// Run counters.
+@derive(Copy)
 pub struct Stats {
     pub requests: u64,
     pub matches: u64,
@@ -38,6 +39,7 @@ pub struct Stats {
 }
 
 /// Runtime knobs for the engine.
+@derive(Copy)
 pub struct EngineConfig {
     pub threads: u64,
     pub batch_size: u64,
@@ -73,7 +75,7 @@ priv fn run_one(
     if cancel.is_cancelled() {
         return Outcome.Cancelled
     }
-    let req: bloodfuzzer.http_types.Request = tpl.render(input.clone())
+    let req: bloodfuzzer.http_types.Request = tpl.render(input)
     let url: str = req.url.clone()
     let timer: std.time.Timer = std.time.Timer.start()
     let sent: Result<bloodfuzzer.http_types.Response, bloodfuzzer.http_types.TransportError> = try {

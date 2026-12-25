@@ -1,0 +1,20 @@
+namespace bloodfuzzer;
+
+test "signal exit codes map to shell conventions" {
+    assert signal.exit_code_for(std.sys.Signal.Int) == 130u32
+    assert signal.exit_code_for(std.sys.Signal.Term) == 143u32
+    assert signal.exit_code_for(std.sys.Signal.Hup) == 0u32
+}
+
+test "watch_handle returns zero when token is already cancelled and closes watcher" {
+    provide { std.sys.Signals.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
+        let code: u32 = scope {
+            let tok = std.tasks.scope_token()
+            tok.cancel()
+            let w = signal.open_watcher()?
+            signal.watch_handle(move w, tok)
+        }
+        assert code == 0u32
+        assert std.sys.Signals.Test.open_count() == 0u64
+    }
+}

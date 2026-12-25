@@ -1,0 +1,61 @@
+/// Process signal watching for graceful cancellation.
+namespace bloodfuzzer.signal;
+
+/// Shell-style exit code for a watched signal, or 0 when not an exit signal.
+pub fn exit_code_for(sig: std.sys.Signal) -> u32 {
+    match sig {
+        std.sys.Signal.Int => 130u32,
+        std.sys.Signal.Term => 143u32,
+        _ => 0u32,
+    }
+}
+
+/// Opens a SIGINT/SIGTERM watcher on the calling thread. Call this before spawning worker tasks
+/// on Linux so the watched signals are blocked before worker threads inherit the mask.
+pub fn open_watcher() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { std.sys.IoError } {
+    std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+}
+
+/// Closes a watcher, ignoring I/O failures (matching the usual cleanup path).
+pub fn close_quiet(move w: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    try {
+        std.sys.Signals.close(move w)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Watches signals on an already-open `w`, cancels `tok` on the first SIGINT/SIGTERM, and returns
+/// its exit code. Returns 0 when `tok` is cancelled, and always closes `w`.
+pub fn watch_handle(move w: std.sys.SignalWatcher, tok: std.tasks.CancelToken) -> u32 needs { std.sys.Signals, std.tasks.Tasks } {
+    defer {
+        let _closed: bool = try {
+            std.sys.Signals.close(move w)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+    loop {
+        if tok.is_cancelled() {
+            return 0u32
+        }
+        let sig: Option<std.sys.Signal> = try {
+            std.sys.Signals.wait(w, Option.Some(100_000_000u64))?
+        } catch {
+            std.sys.IoError { .. } => return 0u32,
+        }
+        match sig {
+            Option.None => (),
+            Option.Some(s) => {
+                let code: u32 = exit_code_for(s)
+                if code != 0u32 {
+                    tok.cancel()
+                    return code
+                }
+            },
+        }
+    }
+    0u32
+}

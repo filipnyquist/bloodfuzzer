@@ -23,7 +23,7 @@ priv shareable service FakeCtrl {
 priv layer FakeTransport(script: Vec<FakeEntry>): http_types.Transport, FakeCtrl {
     let state: std.sync.Mutex<Vec<str>> = fake_state_new()
     fn send(req: http_types.Request) -> http_types.Response fails { http_types.TransportError } {
-        fake_record(state, req.url.clone())
+        fake_record(state, req.url)
         let idx: u64 = script.len()
         for i in 0..script.len() {
             if req.url.ends_with(script[i].suffix) {
@@ -51,8 +51,8 @@ priv layer FakeTransport(script: Vec<FakeEntry>): http_types.Transport, FakeCtrl
 }
 
 priv fn engine_write_list(dir_path: str, content: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path: str = std.path.join(dir_path.clone(), "words.txt")
-    std.sys.Fs.write(path.clone(), std.bytes.of_str(content))?
+    let path: str = std.path.join(dir_path, "words.txt")
+    std.sys.Fs.write(path, std.bytes.of_str(content))?
     path
 }
 

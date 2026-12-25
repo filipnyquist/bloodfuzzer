@@ -2,6 +2,7 @@
 namespace bloodfuzzer.pacer;
 
 /// Pure slot reservation state: at most `rate` request starts per second, burst 1.
+@derive(Copy)
 pub struct PacerState {
     priv rate: u64,
     priv next_ns: u64,
@@ -36,6 +37,10 @@ pub fn PacerState.reserve(mut s: PacerState, now_ns: u64) -> u64 {
     wait
 }
 
+priv fn pacer_state_new(rate_per_sec: u64) -> std.sync.Mutex<PacerState> {
+    std.sync.Mutex.new<PacerState>(PacerState.new(rate_per_sec))
+}
+
 /// Waits for the next rate slot; fails when the task scope is cancelled during the sleep.
 pub shareable service Pacer {
     fn acquire() fails { std.tasks.Cancelled };
@@ -43,7 +48,7 @@ pub shareable service Pacer {
 
 /// Live pacer over the monotonic clock and cancellable task sleep.
 pub layer Pacer.Live(rate_per_sec: u64): Pacer needs { std.sys.Clock, std.tasks.Tasks } {
-    let state: std.sync.Mutex<PacerState> = std.sync.Mutex.new<PacerState>(PacerState.new(rate_per_sec))
+    let state: std.sync.Mutex<PacerState> = pacer_state_new(rate_per_sec)
     fn acquire() fails { std.tasks.Cancelled } {
         if rate_per_sec == 0u64 {
             return

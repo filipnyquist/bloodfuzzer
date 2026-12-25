@@ -66,11 +66,11 @@ pub layer Transport.Http(timeout_ms: u64): Transport needs { http.Client } {
             Option.Some(m) => m,
             Option.None => fail TransportError { message: "unsupported method '${req.method}'", cancelled: false },
         }
-        let cr: http.ClientRequest = http.ClientRequest.new(method, req.url.clone()).with_timeout(timeout)
+        let cr: http.ClientRequest = http.ClientRequest.new(method, req.url).with_timeout(timeout)
         let cr: http.ClientRequest = if req.body.is_empty() {
             cr
         } else {
-            cr.with_text_body(req.body.clone())
+            cr.with_text_body(req.body)
         }
         let cr: http.ClientRequest = try {
             let cur: http.ClientRequest = cr
