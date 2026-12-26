@@ -31,6 +31,8 @@
   cookies, bodies, custom methods, and extension-free single-dash flags.
 - **Autocalibration** (`-ac`): probes nonexistent paths before fuzzing, learns soft-404 baselines,
   and filters the noise automatically.
+- **Recursion** (`-recursion`): follows discovered directories with a configurable depth and
+  `default` (directory redirect) or `greedy` (every match) strategy.
 - **Real rate control** (`-rate`) and bounded concurrency (`-t`) across all workers.
 - **Matchers and filters** on status, response size, word count, and line count with ffuf range
   syntax and `or`/`and` set operators.
@@ -122,6 +124,25 @@ implies `-ac`; at least two non-empty probes are required.
   Probe transport errors are ignored; Ctrl-C during probing cancels promptly and still flushes the
   report.
 
+## Recursion
+
+`-recursion` scans directories discovered by earlier passes. The target URL must end with the
+keyword, and the keyword may appear only once at the end:
+
+```sh
+bloodfuzzer -u https://target/FUZZ -w wordlist.txt -recursion
+bloodfuzzer -u https://target/FUZZ -w wordlist.txt -recursion -recursion-depth 2
+bloodfuzzer -u https://target/FUZZ -w wordlist.txt -recursion -recursion-strategy greedy
+```
+
+- **default** strategy: recurse only when a match redirects (`301/302/303/307/308`) to the same path
+  with a trailing slash (for example `/admin` → `/admin/`).
+- **greedy** strategy: recurse into every match by appending `/` and fuzzing again.
+- `-recursion-depth N` caps the number of recursion levels (`0` means unlimited).
+- Discovered directory prefixes are deduplicated; each nested pass uses the same wordlist,
+  transport, rate limit, matchers/filters, autocalibration baseline, and `-o` report.
+- `position` in results stays a zero-based global request index across recursion passes.
+
 ## MCP server
 
 `bloodfuzzer mcp` runs an MCP stdio server (newline-delimited JSON-RPC 2.0, protocol version
@@ -155,7 +176,7 @@ Supported methods: `initialize`, `server/discover`, `ping`, `notifications/*`, `
 
 `fuzz` arguments: `url` and `wordlist` (required), plus `method`, `headers`, `cookie`, `data`,
 `threads`, `rate`, `timeout`, `mc/ms/mw/ml`, `fc/fs/fw/fl`, `mmode/fmode`, `autocalibrate`, `acc`,
-and `limit` (1–1000, default 100). The tool runs synchronously and returns a JSON text payload with
+`recursion`, `recursion_depth`, `recursion_strategy`, and `limit` (1–1000, default 100). The tool runs synchronously and returns a JSON text payload with
 `schema_version: 1`, exact `stats`, the `calibration` status line, up to `limit` matched `results`
 (with `results_truncated`), and up to 20 error details (with `errors_truncated`). Config or fatal
 wordlist failures return a tool result with `isError: true`.
@@ -188,6 +209,9 @@ wordlist failures return a tool result with `isError: true`.
 | `-of json\|csv` | Report format (requires `-o`) | `json` |
 | `-ac` | Autocalibrate filters from probe requests before fuzzing | off |
 | `-acc STR` | Custom calibration probe value; repeatable, implies `-ac`, replaces built-ins (needs at least 2) | built-in probes |
+| `-recursion` | Recurse into discovered directories (URL must end with the keyword, used once) | off |
+| `-recursion-depth N` | Maximum recursion depth (`0` = unlimited) | `0` |
+| `-recursion-strategy default\|greedy` | Recurse on same-path directory redirects, or on every match | `default` |
 | `-s` | Silent: no banner or summary on stderr | off |
 | `-V` | Print version | — |
 | `-h`, `--help` | Print help | — |
@@ -276,12 +300,12 @@ docs/superpowers/     design specs and implementation plans
 ## Limitations and roadmap
 
 Current v1 limits: worker concurrency caps at 64 (`std.tasks` combinator limit), literal
-substitution only (no encoders), no recursion, no vhost/param modes, no raw `-request` files, no
-proxy/auth helpers, no regex/time matchers, no multiple-wordlist modes, no per-host calibration
-(`-ach`) or custom strategy files. MCP is stdio-only and synchronous (no async jobs, progress
-notifications, or HTTP transport). `pkg/http` dials IPv4 only and has no skip-TLS-verify option in
-this version. Autocalibration (`-ac`/`-acc`) and the MCP server are available now; recursion,
-regex/time matchers, and raw request files are the next roadmap candidates.
+substitution only (no encoders), no vhost/param modes, no raw `-request` files, no proxy/auth
+helpers, no regex/time matchers, no multiple-wordlist modes, no per-host calibration (`-ach`) or
+custom strategy files. MCP is stdio-only and synchronous (no async jobs, progress notifications, or
+HTTP transport). `pkg/http` dials IPv4 only and has no skip-TLS-verify option in this version.
+Autocalibration (`-ac`/`-acc`), recursion (`-recursion`), and the MCP server are available now;
+regex/time matchers, raw request files, and multiple wordlists are the next roadmap candidates.
 
 ## Credits
 

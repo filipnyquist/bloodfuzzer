@@ -54,6 +54,12 @@ pub struct Args {
     pub autocalibrate: bool,
     @cli.Command(alias: "-acc", help: "Custom calibration probe value (repeatable; implies -ac)")
     pub acc: Vec<str>,
+    @cli.Command(alias: "-recursion", help: "Recurse into directories discovered by matches")
+    pub recursion: bool,
+    @cli.Command(alias: "-recursion-depth", default: "0", help: "Maximum recursion depth (0 = unlimited)")
+    pub recursion_depth: u64,
+    @cli.Command(alias: "-recursion-strategy", default: "default", help: "Recursion strategy: default|greedy")
+    pub recursion_strategy: bloodfuzzer.engine.RecursionStrategy,
 }
 
 /// CLI subcommands: root fuzz flags or the MCP stdio server.

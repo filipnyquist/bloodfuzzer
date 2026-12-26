@@ -41,3 +41,15 @@ test "command enum routes root flags and mcp subcommand" {
     }
     assert help.contains("mcp")
 }
+
+test "recursion flags parse" {
+    let a = cli.parse<args.Args>([
+        "-u", "http://x/FUZZ", "-w", "list",
+        "-recursion", "-recursion-depth", "2", "-recursion-strategy", "greedy",
+    ])?
+    assert a.recursion && a.recursion_depth == 2u64
+    assert a.recursion_strategy is engine.RecursionStrategy.Greedy
+    let d = cli.parse<args.Args>(["-u", "http://x/FUZZ", "-w", "list"])?
+    assert !d.recursion && d.recursion_depth == 0u64
+    assert d.recursion_strategy is engine.RecursionStrategy.Default
+}

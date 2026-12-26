@@ -6,6 +6,7 @@ priv struct FakeEntry {
     body: str,
     fail_message: str,
     cancelled: bool,
+    redirect_location: str = "",
 }
 
 priv fn fake_state_new() -> std.sync.Mutex<Vec<str>> {
@@ -41,7 +42,7 @@ priv layer FakeTransport(script: Vec<FakeEntry>): http_types.Transport, FakeCtrl
         http_types.Response {
             status: e.status,
             content_type: "",
-            redirect_location: "",
+            redirect_location: e.redirect_location.clone(),
             body: std.bytes.of_str(e.body),
         }
     }
@@ -298,6 +299,90 @@ test "native PoolTasks engine smoke processes all inputs" {
                 }
                 assert stats.requests == 8u64 && stats.matches == 8u64
                 assert events.len() == 8u64
+            }
+        }
+    }
+}
+
+test "default recursion follows directory redirects and honors depth" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-eng7")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = engine_write_list(std.r#test.TempDir.path(dir), "admin\nsecret\n")?
+        let script: Vec<FakeEntry> = [
+            FakeEntry { suffix: "/admin/secret", status: 200u16, body: "found", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/admin/admin", status: 301u16, body: "", fail_message: "", cancelled: false, redirect_location: "/admin/admin/" },
+            FakeEntry { suffix: "/secret", status: 404u16, body: "no", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/admin", status: 301u16, body: "", fail_message: "", cancelled: false, redirect_location: "/admin/" },
+        ]
+        let m = rules.MatcherSet.default_status()
+        let f = rules.FilterSet {}
+        let tpl = template.RequestTemplate { method: "GET", url_template: "http://example.com/FUZZ", headers: [], body_template: "", keyword: "FUZZ" }
+        let cfg = engine.EngineConfig {
+            threads: 2u64,
+            batch_size: 2u64,
+            recursion: Option.Some(engine.Recursion { strategy: engine.RecursionStrategy.Default, max_depth: 1u64 }),
+        }
+        let events: Vec<engine.RunEvent> = []
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { rules.Rules.Fixed(m, f, rules.SetMode.Or, rules.SetMode.Or), pacer.Pacer.Immediate } {
+                let stats = scope {
+                    let tok = std.tasks.scope_token()
+                    engine.run(path, tpl, cfg, tok, |ev: engine.RunEvent| -> bool { events.push(ev.clone()); true })?
+                }
+                assert stats.requests == 4u64 && stats.matches == 3u64 && stats.filtered == 1u64
+                assert events.len() == 3u64
+                let urls: Vec<str> = []
+                for ev in events {
+                    match ev {
+                        engine.RunEvent.Result { row } => urls.push(row.url.clone()),
+                        engine.RunEvent.Error { .. } => assert false,
+                    }
+                }
+                assert urls[0] == "http://example.com/admin"
+                assert urls[1] == "http://example.com/admin/admin"
+                assert urls[2] == "http://example.com/admin/secret"
+                assert FakeCtrl.requests().len() == 4u64
+            }
+        }
+    }
+}
+
+test "greedy recursion follows non-redirect matches" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-eng8")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = engine_write_list(std.r#test.TempDir.path(dir), "api\n")?
+        let script: Vec<FakeEntry> = [
+            FakeEntry { suffix: "/api/api", status: 200u16, body: "nested", fail_message: "", cancelled: false },
+            FakeEntry { suffix: "/api", status: 200u16, body: "api", fail_message: "", cancelled: false },
+        ]
+        let m = rules.MatcherSet.default_status()
+        let f = rules.FilterSet {}
+        let tpl = template.RequestTemplate { method: "GET", url_template: "http://example.com/FUZZ", headers: [], body_template: "", keyword: "FUZZ" }
+        let cfg = engine.EngineConfig {
+            threads: 2u64,
+            batch_size: 2u64,
+            recursion: Option.Some(engine.Recursion { strategy: engine.RecursionStrategy.Greedy, max_depth: 1u64 }),
+        }
+        let events: Vec<engine.RunEvent> = []
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { rules.Rules.Fixed(m, f, rules.SetMode.Or, rules.SetMode.Or), pacer.Pacer.Immediate } {
+                let stats = scope {
+                    let tok = std.tasks.scope_token()
+                    engine.run(path, tpl, cfg, tok, |ev: engine.RunEvent| -> bool { events.push(ev.clone()); true })?
+                }
+                assert stats.requests == 2u64 && stats.matches == 2u64
+                assert events.len() == 2u64
+                let urls: Vec<str> = []
+                for ev in events {
+                    match ev {
+                        engine.RunEvent.Result { row } => urls.push(row.url.clone()),
+                        engine.RunEvent.Error { .. } => assert false,
+                    }
+                }
+                assert urls[0] == "http://example.com/api"
+                assert urls[1] == "http://example.com/api/api"
             }
         }
     }

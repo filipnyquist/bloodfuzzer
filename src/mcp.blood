@@ -8,7 +8,7 @@ priv const INIT_RESULT: str = r#"{"protocolVersion":"2026-07-28","capabilities":
 
 priv const DISCOVER_RESULT: str = r#"{"protocolVersion":"2026-07-28","supportedVersions":["2026-07-28","2025-11-25","2025-06-18","2025-03-26"],"capabilities":{"tools":{}},"serverInfo":{"name":"bloodfuzzer","version":"0.1.0"},"instructions":"URL-path fuzzer. Call fuzz with a target URL template containing FUZZ (or a custom keyword) and a wordlist path. Runs synchronously; results are capped by limit."}"#
 
-priv const TOOLS_JSON: str = r#"[{"name":"fuzz","description":"Run URL path discovery and return a JSON payload with stats, calibration status, matched results, and errors. Runs synchronously.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Target URL template containing the keyword (default FUZZ)"},"wordlist":{"type":"string","description":"Wordlist path, or path:KEYWORD"},"method":{"type":"string","default":"GET"},"headers":{"type":"array","items":{"type":"string"},"description":"Raw 'Name: Value' headers"},"cookie":{"type":"string"},"data":{"type":"string"},"threads":{"type":"integer","minimum":1,"maximum":64,"default":40},"rate":{"type":"integer","minimum":0,"default":0},"timeout":{"type":"integer","minimum":1,"default":10},"mc":{"type":"string"},"ms":{"type":"string"},"mw":{"type":"string"},"ml":{"type":"string"},"fc":{"type":"string"},"fs":{"type":"string"},"fw":{"type":"string"},"fl":{"type":"string"},"mmode":{"type":"string","enum":["or","and"],"default":"or"},"fmode":{"type":"string","enum":["or","and"],"default":"or"},"autocalibrate":{"type":"boolean","default":false},"acc":{"type":"array","items":{"type":"string"},"description":"Custom calibration probes (at least 2)"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100,"description":"Maximum matched results returned"}},"required":["url","wordlist"]}}]"#
+priv const TOOLS_JSON: str = r#"[{"name":"fuzz","description":"Run URL path discovery and return a JSON payload with stats, calibration status, matched results, and errors. Runs synchronously.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Target URL template containing the keyword (default FUZZ)"},"wordlist":{"type":"string","description":"Wordlist path, or path:KEYWORD"},"method":{"type":"string","default":"GET"},"headers":{"type":"array","items":{"type":"string"},"description":"Raw 'Name: Value' headers"},"cookie":{"type":"string"},"data":{"type":"string"},"threads":{"type":"integer","minimum":1,"maximum":64,"default":40},"rate":{"type":"integer","minimum":0,"default":0},"timeout":{"type":"integer","minimum":1,"default":10},"mc":{"type":"string"},"ms":{"type":"string"},"mw":{"type":"string"},"ml":{"type":"string"},"fc":{"type":"string"},"fs":{"type":"string"},"fw":{"type":"string"},"fl":{"type":"string"},"mmode":{"type":"string","enum":["or","and"],"default":"or"},"fmode":{"type":"string","enum":["or","and"],"default":"or"},"autocalibrate":{"type":"boolean","default":false},"acc":{"type":"array","items":{"type":"string"},"description":"Custom calibration probes (at least 2)"},"recursion":{"type":"boolean","default":false},"recursion_depth":{"type":"integer","minimum":0,"default":0},"recursion_strategy":{"type":"string","enum":["default","greedy"],"default":"default"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100,"description":"Maximum matched results returned"}},"required":["url","wordlist"]}}]"#
 
 /// Decoded arguments for the MCP `fuzz` tool.
 @derive(std.Json)
@@ -34,6 +34,9 @@ pub struct FuzzArgs {
     pub fmode: str = "or"
     pub autocalibrate: bool = false
     pub acc: Vec<str> = []
+    pub recursion: bool = false
+    pub recursion_depth: u64 = 0u64
+    pub recursion_strategy: str = "default"
     pub limit: u64 = 100u64
 }
 
@@ -73,6 +76,16 @@ priv fn opt_text(v: str) -> Option<str> {
     }
 }
 
+priv fn parse_recursion_strategy(text: str) -> Option<bloodfuzzer.engine.RecursionStrategy> {
+    if std.text.eq_ignore_ascii_case(text, "default") {
+        return Option.Some(bloodfuzzer.engine.RecursionStrategy.Default)
+    }
+    if std.text.eq_ignore_ascii_case(text, "greedy") {
+        return Option.Some(bloodfuzzer.engine.RecursionStrategy.Greedy)
+    }
+    Option.None
+}
+
 priv fn parse_mode(text: str) -> Option<bloodfuzzer.rules.SetMode> {
     if std.text.eq_ignore_ascii_case(text, "or") {
         return Option.Some(bloodfuzzer.rules.SetMode.Or)
@@ -107,6 +120,10 @@ priv fn run_fuzz_tool(a: FuzzArgs) -> (str, bool) needs {
         Option.Some { value } => value,
         Option.None => return ("fmode must be 'or' or 'and'", true),
     }
+    let recursion_strategy: bloodfuzzer.engine.RecursionStrategy = match parse_recursion_strategy(a.recursion_strategy) {
+        Option.Some { value } => value,
+        Option.None => return ("recursion_strategy must be 'default' or 'greedy'", true),
+    }
     let cargs: bloodfuzzer.args.Args = bloodfuzzer.args.Args {
         url: a.url.clone(),
         wordlist: a.wordlist.clone(),
@@ -133,6 +150,9 @@ priv fn run_fuzz_tool(a: FuzzArgs) -> (str, bool) needs {
         silent: true,
         autocalibrate: a.autocalibrate,
         acc: a.acc.clone(),
+        recursion: a.recursion,
+        recursion_depth: a.recursion_depth,
+        recursion_strategy,
     }
     let cfg: bloodfuzzer.config.Config = try {
         bloodfuzzer.config.from_args(cargs)?

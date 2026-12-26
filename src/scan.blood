@@ -53,9 +53,18 @@ pub fn fuzz(
         body_template: cfg.body_template.clone(),
         keyword: cfg.keyword.clone(),
     }
+    let recursion: Option<bloodfuzzer.engine.Recursion> = if cfg.recursion {
+        Option.Some(bloodfuzzer.engine.Recursion {
+            strategy: cfg.recursion_strategy,
+            max_depth: cfg.recursion_depth,
+        })
+    } else {
+        Option.None
+    }
     let engine_cfg: bloodfuzzer.engine.EngineConfig = bloodfuzzer.engine.EngineConfig {
         threads: cfg.threads,
         batch_size: bloodfuzzer.engine.batch_size_for(cfg.threads),
+        recursion,
     }
     provide {
         bloodfuzzer.rules.Rules.WithBaseline(

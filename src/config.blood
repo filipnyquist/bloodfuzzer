@@ -34,6 +34,9 @@ pub struct Config {
     pub output_format: OutputFormat,
     pub autocalibrate: bool = false,
     pub calibration_probes: Vec<str> = [],
+    pub recursion: bool = false,
+    pub recursion_depth: u64 = 0u64,
+    pub recursion_strategy: bloodfuzzer.engine.RecursionStrategy = bloodfuzzer.engine.RecursionStrategy.Default,
 }
 
 priv fn split_wordlist(raw: str) -> (str, str) fails { ConfigError } {
@@ -137,6 +140,15 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
     }
     let (wordlist_path, keyword): (str, str) = split_wordlist(a.wordlist)?
     validate_url(a.url, keyword)?
+    if a.recursion {
+        if !a.url.ends_with(keyword) {
+            fail ConfigError { message: "recursion requires the URL to end with the keyword '$keyword'" }
+        }
+        let prefix_len: u64 = a.url.len() - keyword.len()
+        if a.url[0u64..prefix_len].contains(keyword) {
+            fail ConfigError { message: "recursion supports the keyword only at the end of the URL" }
+        }
+    }
     let method: str = match bloodfuzzer.http_types.method_from_str(a.method) {
         Option.Some(m) => m,
         Option.None => fail ConfigError { message: "unsupported HTTP method '${a.method}'" },
@@ -233,5 +245,8 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
         output_format,
         autocalibrate,
         calibration_probes,
+        recursion: a.recursion,
+        recursion_depth: a.recursion_depth,
+        recursion_strategy: a.recursion_strategy,
     }
 }

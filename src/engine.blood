@@ -55,11 +55,28 @@ pub fn worker_count(threads: u64, items: u64) -> u64 {
     if w > MAX_WORKERS { MAX_WORKERS } else { w }
 }
 
+/// How discovered matches become recursion candidates.
+@derive(std.Eq, std.Copy, cli.Value)
+pub enum RecursionStrategy {
+    @cli.Value(case_insensitive: true)
+    Default,
+    @cli.Value(case_insensitive: true)
+    Greedy,
+}
+
+/// Recursion settings: `max_depth == 0` means unlimited.
+@derive(std.Eq, std.Copy)
+pub struct Recursion {
+    pub strategy: RecursionStrategy,
+    pub max_depth: u64 = 0u64,
+}
+
 /// Runtime knobs for the engine.
 @derive(Copy)
 pub struct EngineConfig {
     pub threads: u64,
     pub batch_size: u64,
+    pub recursion: Option<Recursion> = Option.None,
 }
 
 /// Batch size clamp: max(64, threads * 4), capped at 4096.
@@ -142,6 +159,82 @@ priv fn run_one(
     }
 }
 
+priv fn make_template(tpl: bloodfuzzer.template.RequestTemplate, url: str) -> bloodfuzzer.template.RequestTemplate {
+    bloodfuzzer.template.RequestTemplate {
+        method: tpl.method.clone(),
+        url_template: url.clone(),
+        headers: tpl.headers.clone(),
+        body_template: tpl.body_template.clone(),
+        keyword: tpl.keyword.clone(),
+    }
+}
+
+priv fn origin_of_url(url: str) -> str {
+    let sep: u64 = try {
+        url.find("://")?
+    } catch {
+        std.NotFound { .. } => return "",
+    }
+    let start: u64 = sep + 3u64
+    let rest: str = url[start..url.len()]
+    let end: u64 = std.num.min<u64>(rest.find("/") ?? rest.len(), std.num.min<u64>(rest.find("?") ?? rest.len(), rest.find("#") ?? rest.len()))
+    "${url[0u64..start]}${rest[0u64..end]}"
+}
+
+priv fn resolve_location(base_url: str, loc: str) -> str {
+    if loc.starts_with("http://") || loc.starts_with("https://") {
+        return loc.clone()
+    }
+    if loc.starts_with("/") {
+        return "${origin_of_url(base_url)}${loc}"
+    }
+    let slash: u64 = 0u64
+    let i: u64 = base_url.len()
+    while i > 0u64 {
+        i -= 1u64
+        if base_url.byte(i) == '/' {
+            slash = i + 1u64
+            break
+        }
+    }
+    "${base_url[0u64..slash]}${loc}"
+}
+
+priv fn dir_candidate(row: ResultRow, strategy: RecursionStrategy) -> Option<str> {
+    let candidate: str = if row.url.ends_with("/") {
+        row.url.clone()
+    } else {
+        "${row.url}/"
+    }
+    if strategy is RecursionStrategy.Greedy {
+        return Option.Some(candidate)
+    }
+    let is_redirect: bool = row.status == 301u16 || row.status == 302u16 || row.status == 303u16 || row.status == 307u16 || row.status == 308u16
+    if !is_redirect || row.redirect_location.is_empty() {
+        return Option.None
+    }
+    if resolve_location(row.url, row.redirect_location) == candidate {
+        Option.Some(candidate)
+    } else {
+        Option.None
+    }
+}
+
+priv struct QueuedBase {
+    prefix: str,
+    depth: u64,
+}
+
+priv fn base_template(
+    tpl: bloodfuzzer.template.RequestTemplate,
+    use_prefix: bool,
+    prefix: str,
+    keyword: str,
+) -> bloodfuzzer.template.RequestTemplate {
+    let url: str = if use_prefix { "${prefix}${keyword}" } else { tpl.url_template.clone() }
+    make_template(tpl, url)
+}
+
 /// Runs the wordlist at `path` through the engine, emitting events to `on_event`.
 /// The callback returns false to stop after the current batch. A cancelled `cancel` token stops
 /// the run and suppresses further batches.
@@ -156,66 +249,109 @@ pub fn run(
     let stats: Stats = Stats { requests: 0u64, matches: 0u64, filtered: 0u64, errors: 0u64, elapsed_ms: 0u64, wordlist_lines: 0u64, wordlist_malformed: 0u64 }
     let next_position: u64 = 0u64
     let stop: bool = false
-    let wstats: bloodfuzzer.wordlist.WordlistStats = try {
-        bloodfuzzer.wordlist.for_each_batch(path, cfg.batch_size, |batch: Vec<str>| -> bool {
-        if stop || cancel.is_cancelled() {
-            stop = true
-            return false
-        }
-        let n: u64 = batch.len()
-        if n == 0u64 {
-            return true
-        }
-        let base: u64 = next_position
-        next_position = base + n
-        let workers: u64 = worker_count(cfg.threads, n)
-        let outcomes: Vec<Outcome> = std.tasks.for_n_bounded<Outcome>(n, workers, |i: u64| -> Outcome {
-            run_one(tpl, batch[i].clone(), base + i, cancel)
-        })
-        let emit: bool = true
-        let cancelled_any: bool = false
-        for o in outcomes {
-            match o {
-                Outcome.Cancelled => {
-                    cancelled_any = true
-                },
-                Outcome.Filtered => {
-                    stats.requests += 1u64
-                    stats.filtered += 1u64
-                },
-                Outcome.Error { err } => {
-                    stats.requests += 1u64
-                    stats.errors += 1u64
-                    if emit {
-                        if !on_event(RunEvent.Error { err: err.clone() }) {
-                            emit = false
-                        }
-                    }
-                },
-                Outcome.Matched { row } => {
-                    stats.requests += 1u64
-                    stats.matches += 1u64
-                    if emit {
-                        if !on_event(RunEvent.Result { row: row.clone() }) {
-                            emit = false
-                        }
-                    }
-                },
-            }
-        }
-        if !emit || cancelled_any || cancel.is_cancelled() {
-            stop = true
-            return false
-        }
-        true
-    })?
-    } catch {
-        e => fail EngineError.Io { err: e },
+    let total_lines: u64 = 0u64
+    let total_malformed: u64 = 0u64
+    let use_prefix: bool = cfg.recursion is Option.Some(_)
+    let keyword: str = tpl.keyword.clone()
+    let initial_prefix: str = if use_prefix {
+        let n: u64 = tpl.url_template.len()
+        let k: u64 = keyword.len()
+        if k <= n { tpl.url_template[0u64..n - k].clone() } else { "" }
+    } else {
+        ""
     }
-    stats.wordlist_lines = wstats.lines
-    stats.wordlist_malformed = wstats.malformed
-    if wstats.lines == 0u64 && !cancel.is_cancelled() {
-        fail EngineError.EmptyWordlist { malformed: wstats.malformed }
+    let pending: Vec<QueuedBase> = []
+    let visited: std.Set<str> = std.Set.new<str>()
+    if use_prefix {
+        let _ = visited.insert(initial_prefix.clone())
+    }
+    pending.push(QueuedBase { prefix: initial_prefix, depth: 0u64 })
+    let queue_next: u64 = 0u64
+    while queue_next < pending.len() && !stop && !cancel.is_cancelled() {
+        let prefix: str = pending[queue_next].prefix.clone()
+        let depth: u64 = pending[queue_next].depth
+        queue_next += 1u64
+        let base_tpl: bloodfuzzer.template.RequestTemplate = base_template(tpl, use_prefix, prefix, keyword)
+        let wstats: bloodfuzzer.wordlist.WordlistStats = try {
+            bloodfuzzer.wordlist.for_each_batch(path, cfg.batch_size, |batch: Vec<str>| -> bool {
+                if stop || cancel.is_cancelled() {
+                    stop = true
+                    return false
+                }
+                let n: u64 = batch.len()
+                if n == 0u64 {
+                    return true
+                }
+                let base: u64 = next_position
+                next_position = base + n
+                let workers: u64 = worker_count(cfg.threads, n)
+                let outcomes: Vec<Outcome> = std.tasks.for_n_bounded<Outcome>(n, workers, |i: u64| -> Outcome {
+                    run_one(base_tpl, batch[i].clone(), base + i, cancel)
+                })
+                let emit: bool = true
+                let cancelled_any: bool = false
+                for o in outcomes {
+                    match o {
+                        Outcome.Cancelled => {
+                            cancelled_any = true
+                        },
+                        Outcome.Filtered => {
+                            stats.requests += 1u64
+                            stats.filtered += 1u64
+                        },
+                        Outcome.Error { err } => {
+                            stats.requests += 1u64
+                            stats.errors += 1u64
+                            if emit {
+                                if !on_event(RunEvent.Error { err: err.clone() }) {
+                                    emit = false
+                                }
+                            }
+                        },
+                        Outcome.Matched { row } => {
+                            stats.requests += 1u64
+                            stats.matches += 1u64
+                            if emit {
+                                if !on_event(RunEvent.Result { row: row.clone() }) {
+                                    emit = false
+                                }
+                            }
+                            match cfg.recursion {
+                                Option.Some(rec) => {
+                                    let next_depth: u64 = depth + 1u64
+                                    if rec.max_depth == 0u64 || next_depth <= rec.max_depth {
+                                        match dir_candidate(row.clone(), rec.strategy) {
+                                            Option.Some { value: cand } => {
+                                                if !visited.contains(cand) {
+                                                    let _ = visited.insert(cand.clone())
+                                                    pending.push(QueuedBase { prefix: cand, depth: next_depth })
+                                                }
+                                            },
+                                            Option.None => (),
+                                        }
+                                    }
+                                },
+                                Option.None => (),
+                            }
+                        },
+                    }
+                }
+                if !emit || cancelled_any || cancel.is_cancelled() {
+                    stop = true
+                    return false
+                }
+                true
+            })?
+        } catch {
+            e => fail EngineError.Io { err: e },
+        }
+        total_lines += wstats.lines
+        total_malformed += wstats.malformed
+    }
+    stats.wordlist_lines = total_lines
+    stats.wordlist_malformed = total_malformed
+    if total_lines == 0u64 && !cancel.is_cancelled() {
+        fail EngineError.EmptyWordlist { malformed: total_malformed }
     }
     stats.elapsed_ms = timer.elapsed_ms()
     stats

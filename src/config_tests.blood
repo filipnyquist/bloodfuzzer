@@ -109,3 +109,18 @@ test "autocalibration flags and custom probes" {
     assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", ""])
     assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", "a", "-acc", ""])
 }
+
+test "recursion config validates trailing keyword and strategy" {
+    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-recursion"])?
+    assert c.recursion && c.recursion_depth == 0u64
+    assert c.recursion_strategy is engine.RecursionStrategy.Default
+    let g = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-recursion", "-recursion-depth", "2", "-recursion-strategy", "greedy"])?
+    assert g.recursion && g.recursion_depth == 2u64
+    assert g.recursion_strategy is engine.RecursionStrategy.Greedy
+    let ck = cfg_of(["-u", "http://x/WORD", "-w", "list:WORD", "-recursion"])?
+    assert ck.recursion && ck.keyword == "WORD"
+    assert cfg_is_error(["-u", "http://x/FUZZ?x=1", "-w", "list", "-recursion"])
+    assert cfg_is_error(["-u", "http://x/FUZZ/extra", "-w", "list", "-recursion"])
+    assert cfg_is_error(["-u", "http://x/FUZZ/FUZZ", "-w", "list", "-recursion"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-recursion", "-recursion-strategy", "nope"])
+}
