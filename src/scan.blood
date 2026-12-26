@@ -1,0 +1,75 @@
+/// Shared calibration and fuzzing execution used by the CLI and MCP server.
+namespace bloodfuzzer.scan;
+
+/// Runs autocalibration when enabled and returns the calibration result.
+pub fn prepare(
+    cfg: bloodfuzzer.config.Config,
+    tok: std.tasks.CancelToken,
+) -> Option<bloodfuzzer.calibrate.CalibrationResult> needs {
+    std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer, std.sys.Random,
+} {
+    if !cfg.autocalibrate {
+        return Option.None
+    }
+    let probes: Vec<str> = if cfg.calibration_probes.len() > 0u64 {
+        cfg.calibration_probes.clone()
+    } else {
+        bloodfuzzer.calibrate.default_probes()
+    }
+    let tpl: bloodfuzzer.template.RequestTemplate = bloodfuzzer.template.RequestTemplate {
+        method: cfg.method.clone(),
+        url_template: cfg.url_template.clone(),
+        headers: cfg.headers.clone(),
+        body_template: cfg.body_template.clone(),
+        keyword: cfg.keyword.clone(),
+    }
+    let cal: bloodfuzzer.calibrate.CalibrationResult = bloodfuzzer.calibrate.calibrate(
+        tpl,
+        probes,
+        cfg.matchers,
+        cfg.filters,
+        cfg.mmode,
+        cfg.fmode,
+        cfg.threads,
+        tok,
+    )
+    Option.Some(cal)
+}
+
+/// Runs the fuzz engine with the calibrated baseline filter active.
+pub fn fuzz(
+    cfg: bloodfuzzer.config.Config,
+    baseline: bloodfuzzer.rules.BaselineFilter,
+    tok: std.tasks.CancelToken,
+    on_event: |bloodfuzzer.engine.RunEvent| -> bool from {},
+) -> Result<bloodfuzzer.engine.Stats, bloodfuzzer.engine.EngineError> needs {
+    std.sys.Fs, std.sys.Clock, std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer,
+} {
+    let path: str = cfg.wordlist_path.clone()
+    let tpl: bloodfuzzer.template.RequestTemplate = bloodfuzzer.template.RequestTemplate {
+        method: cfg.method.clone(),
+        url_template: cfg.url_template.clone(),
+        headers: cfg.headers.clone(),
+        body_template: cfg.body_template.clone(),
+        keyword: cfg.keyword.clone(),
+    }
+    let engine_cfg: bloodfuzzer.engine.EngineConfig = bloodfuzzer.engine.EngineConfig {
+        threads: cfg.threads,
+        batch_size: bloodfuzzer.engine.batch_size_for(cfg.threads),
+    }
+    provide {
+        bloodfuzzer.rules.Rules.WithBaseline(
+            cfg.matchers.clone(),
+            cfg.filters.clone(),
+            cfg.mmode,
+            cfg.fmode,
+            baseline,
+        )
+    } {
+        try {
+            std.Result.Ok(bloodfuzzer.engine.run(path, tpl, engine_cfg, tok, on_event)?)
+        } catch {
+            e => std.Result.Err(e),
+        }
+    }
+}

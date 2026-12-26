@@ -1,0 +1,131 @@
+namespace bloodfuzzer;
+
+priv fn scan_cfg(autocalibrate: bool, probes: Vec<str>, wordlist_path: str) -> config.Config {
+    config.Config {
+        url_template: "http://example.com/FUZZ",
+        wordlist_path: wordlist_path.clone(),
+        keyword: "FUZZ",
+        method: "GET",
+        headers: [],
+        body_template: "",
+        threads: 4u64,
+        rate: 0u64,
+        timeout_ms: 10_000u64,
+        matchers: rules.MatcherSet.default_status(),
+        filters: rules.FilterSet {},
+        mmode: rules.SetMode.Or,
+        fmode: rules.SetMode.Or,
+        json: false,
+        silent: true,
+        output_path: Option.None,
+        output_format: config.OutputFormat.Json,
+        autocalibrate,
+        calibration_probes: probes.clone(),
+    }
+}
+
+priv fn scan_entry(suffix: str, status: u16, body: str) -> FakeEntry {
+    FakeEntry { suffix: suffix.clone(), status, body: body.clone(), fail_message: "", cancelled: false }
+}
+
+test "scan prepare returns none when autocalibration is off" {
+    let script: Vec<FakeEntry> = [
+        scan_entry("/p1", 200u16, "x"),
+        scan_entry("/p2", 200u16, "x"),
+    ]
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+        provide { pacer.Pacer.Immediate } {
+            let cfg = scan_cfg(false, [], "words.txt")
+            let res: Option<calibrate.CalibrationResult> = scope {
+                let tok = std.tasks.scope_token()
+                scan.prepare(cfg, tok)
+            }
+            assert res is Option.None
+            assert FakeCtrl.requests().len() == 0u64
+        }
+    }
+}
+
+test "scan prepare calibrates with configured probes" {
+    let script: Vec<FakeEntry> = [
+        scan_entry("/p1", 200u16, "same"),
+        scan_entry("/p2", 200u16, "same"),
+    ]
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+        provide { pacer.Pacer.Immediate } {
+            let cfg = scan_cfg(true, ["p1", "p2"], "words.txt")
+            let res = scope {
+                let tok = std.tasks.scope_token()
+                scan.prepare(cfg, tok)
+            }
+            match res {
+                Option.Some { value } => {
+                    assert value.filter.describe() == "size=4"
+                    assert value.eligible == 2u64
+                },
+                Option.None => assert false,
+            }
+            assert FakeCtrl.requests().len() == 2u64
+        }
+    }
+}
+
+test "scan fuzz applies baseline filter and reports errors" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-scan1")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path: str = std.path.join(std.r#test.TempDir.path(dir), "words.txt")
+        std.sys.Fs.write(path, std.bytes.of_str("a\nb\n"))?
+        let script: Vec<FakeEntry> = [
+            scan_entry("/a", 200u16, "keep"),
+            scan_entry("/b", 200u16, "noise"),
+        ]
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { pacer.Pacer.Immediate } {
+                let cfg = scan_cfg(false, [], path)
+                let baseline = rules.BaselineFilter {
+                    metric: Option.Some(rules.BaselineMetric.Size),
+                    value: 5u64,
+                }
+                let events: Vec<engine.RunEvent> = []
+                let res: Result<engine.Stats, engine.EngineError> = scope {
+                    let tok = std.tasks.scope_token()
+                    scan.fuzz(cfg, baseline, tok, |ev: engine.RunEvent| -> bool { events.push(ev.clone()); true })
+                }
+                match res {
+                    Result.Ok { value } => {
+                        assert value.requests == 2u64 && value.matches == 1u64 && value.filtered == 1u64
+                        assert events.len() == 1u64
+                    },
+                    Result.Err { .. } => assert false,
+                }
+            }
+        }
+    }
+}
+
+test "scan fuzz surfaces empty wordlist failure" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-scan2")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path: str = std.path.join(std.r#test.TempDir.path(dir), "empty.txt")
+        std.sys.Fs.write(path, std.bytes.of_str(""))?
+        let script: Vec<FakeEntry> = []
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { pacer.Pacer.Immediate } {
+                let cfg = scan_cfg(false, [], path)
+                let res: Result<engine.Stats, engine.EngineError> = scope {
+                    let tok = std.tasks.scope_token()
+                    scan.fuzz(cfg, rules.BaselineFilter.none(), tok, |_ev: engine.RunEvent| -> bool { true })
+                }
+                match res {
+                    Result.Err { error } => match error {
+                        engine.EngineError.EmptyWordlist { malformed } => assert malformed == 0u64,
+                        engine.EngineError.Io { .. } => assert false,
+                    },
+                    Result.Ok { .. } => assert false,
+                }
+            }
+        }
+    }
+}

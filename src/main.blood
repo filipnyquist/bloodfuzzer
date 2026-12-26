@@ -23,44 +23,6 @@ priv fn reactor_config(threads: u64) -> http.ClientReactorConfig {
         .with_max_idle_total(threads)
 }
 
-priv fn choose_baseline(
-    autocalibrate: bool,
-    custom_probes: Vec<str>,
-    tpl: template.RequestTemplate,
-    matchers: rules.MatcherSet,
-    filters: rules.FilterSet,
-    mmode: rules.SetMode,
-    fmode: rules.SetMode,
-    threads: u64,
-    tok: std.tasks.CancelToken,
-    silent: bool,
-) -> rules.BaselineFilter needs {
-    std.tasks.Tasks, http_types.Transport, pacer.Pacer, std.sys.Random, std.sys.Stdio,
-} {
-    if !autocalibrate {
-        return rules.BaselineFilter.none()
-    }
-    let probes: Vec<str> = if custom_probes.len() > 0u64 {
-        custom_probes.clone()
-    } else {
-        calibrate.default_probes()
-    }
-    let cal: calibrate.CalibrationResult = calibrate.calibrate(
-        tpl,
-        probes,
-        matchers,
-        filters,
-        mmode,
-        fmode,
-        threads,
-        tok,
-    )
-    if !silent {
-        std.sys.Stdio.eprintln(calibrate.describe(cal))
-    }
-    cal.filter
-}
-
 priv fn run_all(parsed: args.Args) -> u8 needs {
     std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock,
     std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks,
@@ -79,27 +41,10 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
     let timeout_ms: u64 = cfg.timeout_ms
     let json: bool = cfg.json
     let silent: bool = cfg.silent
-    let mmode: rules.SetMode = cfg.mmode
-    let fmode: rules.SetMode = cfg.fmode
-    let matchers: rules.MatcherSet = cfg.matchers.clone()
-    let filters: rules.FilterSet = cfg.filters.clone()
-    let autocalibrate: bool = cfg.autocalibrate
-    let custom_probes: Vec<str> = cfg.calibration_probes.clone()
-    let tpl: template.RequestTemplate = template.RequestTemplate {
-        method: cfg.method.clone(),
-        url_template: cfg.url_template.clone(),
-        headers: cfg.headers.clone(),
-        body_template: cfg.body_template.clone(),
-        keyword: cfg.keyword.clone(),
-    }
-    let engine_cfg: engine.EngineConfig = engine.EngineConfig {
-        threads,
-        batch_size: engine.batch_size_for(threads),
-    }
     let reactor: http.ClientReactorConfig = reactor_config(threads)
     let rep: output.Reporter = output.Reporter.new(cfg)
     if !json && !silent {
-        std.sys.Stdio.eprintln("bloodfuzzer v${VERSION} | ${tpl.url_template} | threads=${threads} rate=${rate}")
+        std.sys.Stdio.eprintln("bloodfuzzer v${VERSION} | ${cfg.url_template} | threads=${threads} rate=${rate}")
     }
     if threads > engine.MAX_WORKERS {
         std.sys.Stdio.eprintln("bloodfuzzer: -t ${threads} capped to ${engine.MAX_WORKERS} concurrent workers")
@@ -117,18 +62,19 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
                         Option.None => {
                             let outcome: Result<engine.Stats, engine.EngineError> = scope {
                                 let tok = std.tasks.scope_token()
-                                let baseline: rules.BaselineFilter = choose_baseline(
-                                    autocalibrate, custom_probes, tpl, matchers, filters, mmode, fmode, threads, tok, silent,
-                                )
-                                provide { rules.Rules.WithBaseline(matchers, filters, mmode, fmode, baseline) } {
-                                    try {
-                                        std.Result.Ok(engine.run(path.clone(), tpl, engine_cfg, tok, |ev: engine.RunEvent| -> bool {
-                                            rep.on_event(ev)
-                                        })?)
-                                    } catch {
-                                        e => std.Result.Err(e),
-                                    }
+                                let cal: Option<calibrate.CalibrationResult> = scan.prepare(cfg, tok)
+                                let baseline: rules.BaselineFilter = match cal {
+                                    Option.Some { value } => {
+                                        if !silent {
+                                            std.sys.Stdio.eprintln(calibrate.describe(value))
+                                        }
+                                        value.filter
+                                    },
+                                    Option.None => rules.BaselineFilter.none(),
                                 }
+                                scan.fuzz(cfg, baseline, tok, |ev: engine.RunEvent| -> bool {
+                                    rep.on_event(ev)
+                                })
                             }
                             match outcome {
                                 std.Result.Ok { value } => rep.finish(value),
@@ -166,20 +112,19 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
                                         Option.None => 0u32,
                                     }
                                 }
-                                let baseline: rules.BaselineFilter = choose_baseline(
-                                    autocalibrate, custom_probes, tpl, matchers, filters, mmode, fmode, threads, tok, silent,
-                                )
-                                let outcome: Result<engine.Stats, engine.EngineError> = provide {
-                                    rules.Rules.WithBaseline(matchers, filters, mmode, fmode, baseline)
-                                } {
-                                    try {
-                                        std.Result.Ok(engine.run(path.clone(), tpl, engine_cfg, tok, |ev: engine.RunEvent| -> bool {
-                                            rep.on_event(ev)
-                                        })?)
-                                    } catch {
-                                        e => std.Result.Err(e),
-                                    }
+                                let cal: Option<calibrate.CalibrationResult> = scan.prepare(cfg, tok)
+                                let baseline: rules.BaselineFilter = match cal {
+                                    Option.Some { value } => {
+                                        if !silent {
+                                            std.sys.Stdio.eprintln(calibrate.describe(value))
+                                        }
+                                        value.filter
+                                    },
+                                    Option.None => rules.BaselineFilter.none(),
                                 }
+                                let outcome: Result<engine.Stats, engine.EngineError> = scan.fuzz(cfg, baseline, tok, |ev: engine.RunEvent| -> bool {
+                                    rep.on_event(ev)
+                                })
                                 tok.cancel()
                                 let sig_code: u32 = std.tasks.Task.join_ok(move watcher_task)
                                 std.sync.Channel.close_drain<std.sys.SignalWatcher>(move ch, |move w: std.sys.SignalWatcher| -> () { let _ = signal.close_quiet(move w) })
