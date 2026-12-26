@@ -86,6 +86,51 @@ pub fn format_report_json(
     w.finish()
 }
 
+/// Compact JSON payload returned by the MCP `fuzz` tool.
+pub fn format_scan_result_json(
+    cfg: bloodfuzzer.config.Config,
+    stats: bloodfuzzer.engine.Stats,
+    rows: Vec<bloodfuzzer.engine.ResultRow>,
+    results_truncated: bool,
+    errors: Vec<bloodfuzzer.engine.RunError>,
+    errors_truncated: bool,
+    calibration: str,
+) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("schema_version", 1u64)
+    w.field_object("stats", |mut sw: std.json.Writer| -> () {
+        sw.field_u64("requests", stats.requests)
+        sw.field_u64("matches", stats.matches)
+        sw.field_u64("filtered", stats.filtered)
+        sw.field_u64("errors", stats.errors)
+        sw.field_u64("elapsed_ms", stats.elapsed_ms)
+        sw.field_u64("wordlist_lines", stats.wordlist_lines)
+        sw.field_u64("wordlist_malformed", stats.wordlist_malformed)
+    })
+    w.field_str("calibration", calibration)
+    w.field_array("results", |mut aw: std.json.Writer| -> () {
+        for i in 0..rows.len() {
+            aw.begin_object()
+            write_result_fields(mut aw, rows[i], cfg.keyword)
+            aw.end_object()
+        }
+    })
+    w.field_bool("results_truncated", results_truncated)
+    w.field_array("errors", |mut aw: std.json.Writer| -> () {
+        for i in 0..errors.len() {
+            aw.begin_object()
+            aw.field_str("input", errors[i].input)
+            aw.field_str("url", errors[i].url)
+            aw.field_str("message", errors[i].message)
+            aw.end_object()
+        }
+    })
+    w.field_bool("errors_truncated", errors_truncated)
+    w.end_object()
+    w.finish()
+}
+
 priv fn csv_field(s: str) -> str {
     let needs: bool = s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")
     if !needs {
