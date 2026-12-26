@@ -43,3 +43,32 @@ test "matchers combine by mode and filters exclude" {
     assert rules.evaluate(m, f, rules.SetMode.Or, rules.SetMode.And, 200, 999, 1, 1) is rules.Decision.Match
     assert rules.evaluate(m, rules.FilterSet {}, rules.SetMode.Or, rules.SetMode.Or, 403, 999, 1, 1) is rules.Decision.Filtered
 }
+
+test "baseline filter matches its metric only and describes itself" {
+    let b = rules.BaselineFilter.none()
+    assert !b.is_some()
+    assert !b.matches(1u64, 1u64, 1u64)
+    assert b.describe() == "none"
+    let sz = rules.BaselineFilter { metric: Option.Some(rules.BaselineMetric.Size), value: 10u64 }
+    assert sz.is_some()
+    assert sz.matches(10u64, 5u64, 5u64) && !sz.matches(11u64, 5u64, 5u64)
+    assert sz.describe() == "size=10"
+    let wd = rules.BaselineFilter { metric: Option.Some(rules.BaselineMetric.Words), value: 2u64 }
+    assert wd.matches(100u64, 2u64, 5u64) && !wd.matches(100u64, 3u64, 5u64)
+    assert wd.describe() == "words=2"
+    let ln = rules.BaselineFilter { metric: Option.Some(rules.BaselineMetric.Lines), value: 3u64 }
+    assert ln.matches(100u64, 5u64, 3u64) && !ln.matches(100u64, 5u64, 4u64)
+    assert ln.describe() == "lines=3"
+}
+
+test "WithBaseline filters baseline signatures before user rules" {
+    let m = rules.MatcherSet { status: Option.Some(rules.RangeSpec.parse("200-299")?) }
+    let f = rules.FilterSet { status: Option.Some(rules.RangeSpec.parse("403")?) }
+    let base = rules.BaselineFilter { metric: Option.Some(rules.BaselineMetric.Size), value: 10u64 }
+    provide { rules.Rules.WithBaseline(m, f, rules.SetMode.Or, rules.SetMode.Or, base) } {
+        assert rules.Rules.decide(200u16, 10u64, 1u64, 1u64) is rules.Decision.Filtered
+        assert rules.Rules.decide(200u16, 11u64, 1u64, 1u64) is rules.Decision.Match
+        assert rules.Rules.decide(403u16, 11u64, 1u64, 1u64) is rules.Decision.Filtered
+        assert rules.Rules.decide(404u16, 11u64, 1u64, 1u64) is rules.Decision.Filtered
+    }
+}

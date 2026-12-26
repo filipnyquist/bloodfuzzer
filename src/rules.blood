@@ -196,6 +196,55 @@ pub fn evaluate(
     }
 }
 
+/// Which response metric a calibrated baseline filters on.
+@derive(std.Eq, std.Copy)
+pub enum BaselineMetric {
+    Size,
+    Words,
+    Lines,
+}
+
+/// An autocalibrated baseline: filter responses matching `metric == value`.
+@derive(std.Eq, std.Copy)
+pub struct BaselineFilter {
+    pub metric: Option<BaselineMetric> = Option.None,
+    pub value: u64 = 0u64,
+}
+
+/// No baseline filter.
+pub fn BaselineFilter.none() -> BaselineFilter {
+    BaselineFilter { metric: Option.None, value: 0u64 }
+}
+
+/// Whether a baseline metric is configured.
+pub fn BaselineFilter.is_some(b: BaselineFilter) -> bool {
+    b.metric is Option.Some(_)
+}
+
+/// Whether `(length, words, lines)` matches the configured baseline metric.
+pub fn BaselineFilter.matches(b: BaselineFilter, length: u64, words: u64, lines: u64) -> bool {
+    match b.metric {
+        Option.None => false,
+        Option.Some(m) => match m {
+            BaselineMetric.Size => length == b.value,
+            BaselineMetric.Words => words == b.value,
+            BaselineMetric.Lines => lines == b.value,
+        },
+    }
+}
+
+/// Human form: `none`, `size=10`, `words=2`, or `lines=3`.
+pub fn BaselineFilter.describe(b: BaselineFilter) -> str {
+    match b.metric {
+        Option.None => "none",
+        Option.Some(m) => match m {
+            BaselineMetric.Size => "size=${b.value}",
+            BaselineMetric.Words => "words=${b.value}",
+            BaselineMetric.Lines => "lines=${b.value}",
+        },
+    }
+}
+
 /// Engine-facing rule evaluation service.
 pub shareable service Rules {
     fn decide(status: u16, length: u64, words: u64, lines: u64) -> Decision;
@@ -205,5 +254,22 @@ pub shareable service Rules {
 pub layer Rules.Fixed(m: MatcherSet, f: FilterSet, mmode: SetMode, fmode: SetMode): Rules {
     fn decide(status: u16, length: u64, words: u64, lines: u64) -> Decision {
         evaluate(m, f, mmode, fmode, status, length, words, lines)
+    }
+}
+
+/// Rule set with an autocalibrated baseline filter applied before user rules.
+pub layer Rules.WithBaseline(
+    m: MatcherSet,
+    f: FilterSet,
+    mmode: SetMode,
+    fmode: SetMode,
+    baseline: BaselineFilter,
+): Rules {
+    fn decide(status: u16, length: u64, words: u64, lines: u64) -> Decision {
+        if baseline.matches(length, words, lines) {
+            Decision.Filtered
+        } else {
+            evaluate(m, f, mmode, fmode, status, length, words, lines)
+        }
     }
 }
