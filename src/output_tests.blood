@@ -182,9 +182,8 @@ test "scan result json payload carries stats, calibration, results, and errors" 
         test_cfg(false, false, Option.None, config.OutputFormat.Json),
         engine.Stats { requests: 2u64, matches: 1u64, filtered: 0u64, errors: 1u64, elapsed_ms: 5u64, wordlist_lines: 2u64, wordlist_malformed: 1u64 },
         [r],
-        true,
+        output.ScanTruncation { results: true, errors: true },
         [err],
-        true,
         "calibration: filtered size=4242 (4/4 probes)",
     )
     assert s.starts_with("{\"schema_version\":1,\"stats\":{\"requests\":2,\"matches\":1,\"filtered\":0,\"errors\":1,\"elapsed_ms\":5,\"wordlist_lines\":2,\"wordlist_malformed\":1},\"calibration\":\"calibration: filtered size=4242 (4/4 probes)\",\"results\":[")
@@ -199,9 +198,8 @@ test "scan result json payload with no calibration and empty lists" {
         test_cfg(false, false, Option.None, config.OutputFormat.Json),
         engine.Stats { requests: 0u64, matches: 0u64, filtered: 0u64, errors: 0u64, elapsed_ms: 0u64 },
         [],
-        false,
+        output.ScanTruncation { results: false, errors: false },
         [],
-        false,
         "",
     )
     assert s == "{\"schema_version\":1,\"stats\":{\"requests\":0,\"matches\":0,\"filtered\":0,\"errors\":0,\"elapsed_ms\":0,\"wordlist_lines\":0,\"wordlist_malformed\":0},\"calibration\":\"\",\"results\":[],\"results_truncated\":false,\"errors\":[],\"errors_truncated\":false}"
