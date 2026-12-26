@@ -10,6 +10,9 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/filipnyquist/bloodfuzzer/actions/workflows/ci.yml">
+    <img src="https://github.com/filipnyquist/bloodfuzzer/actions/workflows/ci.yml/badge.svg" alt="CI">
+  </a>
   <img src="https://img.shields.io/badge/written%20in-Blood-ff2e55?style=flat-square" alt="Written in Blood">
   <img src="https://img.shields.io/badge/version-0.1.0-ff7a45?style=flat-square" alt="Version 0.1.0">
   <img src="https://img.shields.io/badge/status-pre--alpha-8b93a7?style=flat-square" alt="Pre-alpha">
