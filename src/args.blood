@@ -55,3 +55,17 @@ pub struct Args {
     @cli.Command(alias: "-acc", help: "Custom calibration probe value (repeatable; implies -ac)")
     pub acc: Vec<str>,
 }
+
+/// CLI subcommands: root fuzz flags or the MCP stdio server.
+@derive(cli.Command)
+@cli.Command(name: "bloodfuzzer", about: "Fast URL path fuzzer", version: "0.1.0")
+pub enum Command {
+    @cli.Command(root: true)
+    Fuzz(Args),
+    /// Run the MCP stdio server.
+    Mcp(McpArgs),
+}
+
+/// Options for `bloodfuzzer mcp` (no options yet; help still works).
+@derive(cli.Command)
+pub struct McpArgs {}

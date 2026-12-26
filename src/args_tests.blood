@@ -27,3 +27,17 @@ test "autocalibration flags parse" {
     let c = cli.parse<args.Args>(["-u", "http://x/FUZZ", "-w", "list"])?
     assert !c.autocalibrate && c.acc.len() == 0u64
 }
+
+test "command enum routes root flags and mcp subcommand" {
+    let c = cli.parse<args.Command>(["-u", "http://x/FUZZ", "-w", "list"])?
+    assert c is args.Command.Fuzz(a) && a.url == "http://x/FUZZ" && a.wordlist == "list"
+    let m = cli.parse<args.Command>(["mcp"])?
+    assert m is args.Command.Mcp(_)
+    let help: str = try {
+        let _ = cli.parse<args.Command>(["--help"])?
+        ""
+    } catch {
+        u => cli.show(u),
+    }
+    assert help.contains("mcp")
+}

@@ -1,0 +1,6 @@
+/// MCP stdio server.
+namespace bloodfuzzer.mcp;
+
+pub fn run_stdio() {
+    ()
+}
