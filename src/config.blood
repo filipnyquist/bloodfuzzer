@@ -32,6 +32,8 @@ pub struct Config {
     pub silent: bool,
     pub output_path: Option<str>,
     pub output_format: OutputFormat,
+    pub autocalibrate: bool = false,
+    pub calibration_probes: Vec<str> = [],
 }
 
 priv fn split_wordlist(raw: str) -> (str, str) fails { ConfigError } {
@@ -200,6 +202,17 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
         },
         Option.None => OutputFormat.Json,
     }
+    let autocalibrate: bool = a.autocalibrate || a.acc.len() > 0u64
+    if a.acc.len() > 0u64 && a.acc.len() < 2u64 {
+        fail ConfigError { message: "autocalibration needs at least two custom probes (-acc)" }
+    }
+    let calibration_probes: Vec<str> = []
+    for i in 0..a.acc.len() {
+        if a.acc[i].is_empty() {
+            fail ConfigError { message: "-acc probe value must not be empty" }
+        }
+        calibration_probes.push(a.acc[i].clone())
+    }
     Config {
         url_template: a.url.clone(),
         wordlist_path,
@@ -218,5 +231,7 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
         silent: a.silent,
         output_path,
         output_format,
+        autocalibrate,
+        calibration_probes,
     }
 }

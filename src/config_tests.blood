@@ -94,3 +94,18 @@ test "reserved framing headers and bodyless Expect are config errors" {
     let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-H", "Expect: 100-continue", "-d", "a=1"])?
     assert c.headers.len() == 1u64
 }
+
+test "autocalibration flags and custom probes" {
+    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-ac"])?
+    assert c.autocalibrate && c.calibration_probes.len() == 0u64
+    let c2 = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-acc", "missing1", "-acc", "missing2"])?
+    assert c2.autocalibrate && c2.calibration_probes.len() == 2u64
+    assert c2.calibration_probes[0] == "missing1" && c2.calibration_probes[1] == "missing2"
+    let c3 = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-ac", "-acc", "a", "-acc", "b"])?
+    assert c3.autocalibrate && c3.calibration_probes.len() == 2u64
+    let plain = cfg_of(["-u", "http://x/FUZZ", "-w", "list"])?
+    assert !plain.autocalibrate && plain.calibration_probes.len() == 0u64
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", "one"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", ""])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", "a", "-acc", ""])
+}

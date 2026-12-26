@@ -18,3 +18,12 @@ test "args defaults" {
     assert a.cookie is Option.None && a.output is Option.None && a.of is Option.None
     assert a.mode == rules.SetMode.Or && a.fmode == rules.SetMode.Or
 }
+
+test "autocalibration flags parse" {
+    let a = cli.parse<args.Args>(["-u", "http://x/FUZZ", "-w", "list", "-ac"])?
+    assert a.autocalibrate && a.acc.len() == 0u64
+    let b = cli.parse<args.Args>(["-u", "http://x/FUZZ", "-w", "list", "-acc", "one", "-acc", "two"])?
+    assert b.acc.len() == 2u64 && b.acc[0] == "one" && b.acc[1] == "two"
+    let c = cli.parse<args.Args>(["-u", "http://x/FUZZ", "-w", "list"])?
+    assert !c.autocalibrate && c.acc.len() == 0u64
+}

@@ -50,4 +50,8 @@ pub struct Args {
     pub of: Option<bloodfuzzer.config.OutputFormat>,
     @cli.Command(short: "s", help: "Silent mode")
     pub silent: bool,
+    @cli.Command(alias: "-ac", help: "Autocalibrate filters from probe requests")
+    pub autocalibrate: bool,
+    @cli.Command(alias: "-acc", help: "Custom calibration probe value (repeatable; implies -ac)")
+    pub acc: Vec<str>,
 }
