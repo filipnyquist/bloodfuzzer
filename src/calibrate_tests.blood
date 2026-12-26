@@ -94,3 +94,153 @@ test "ineligible probes do not affect the baseline" {
     assert res.filter.describe() == "size=100"
     assert res.eligible == 2u64 && res.succeeded == 3u64
 }
+
+priv fn cal_tpl() -> template.RequestTemplate {
+    template.RequestTemplate {
+        method: "GET",
+        url_template: "http://example.com/FUZZ",
+        headers: [],
+        body_template: "",
+        keyword: "FUZZ",
+    }
+}
+
+priv fn cal_matchers() -> rules.MatcherSet {
+    rules.MatcherSet.default_status()
+}
+
+priv fn cal_filters() -> rules.FilterSet {
+    rules.FilterSet {}
+}
+
+priv fn entry(suffix: str, status: u16, body: str, fail_message: str) -> FakeEntry {
+    FakeEntry { suffix: suffix.clone(), status, body: body.clone(), fail_message: fail_message.clone(), cancelled: false }
+}
+
+test "calibrate filters identical eligible probes" {
+    provide { std.sys.Clock.Test } {
+        let script: Vec<FakeEntry> = [
+            entry("/p1", 200u16, "same body", ""),
+            entry("/p2", 200u16, "same body", ""),
+        ]
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { pacer.Pacer.Immediate } {
+                let res = scope {
+                    let tok = std.tasks.scope_token()
+                    calibrate.calibrate(cal_tpl(), ["p1", "p2"], cal_matchers(), cal_filters(), rules.SetMode.Or, rules.SetMode.Or, 4u64, tok)
+                }
+                assert res.sent == 2u64 && res.succeeded == 2u64 && res.eligible == 2u64
+                assert res.filter.describe() == "size=9"
+                assert calibrate.describe(res).contains("size=9")
+                assert FakeCtrl.requests().len() == 2u64
+            }
+        }
+    }
+}
+
+test "calibrate ignores probes that do not match or fail transport" {
+    provide { std.sys.Clock.Test } {
+        let script: Vec<FakeEntry> = [
+            entry("/p1", 200u16, "same", ""),
+            entry("/p2", 404u16, "missing", ""),
+            entry("/p3", 0u16, "", "connect"),
+        ]
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { pacer.Pacer.Immediate } {
+                let res = scope {
+                    let tok = std.tasks.scope_token()
+                    calibrate.calibrate(cal_tpl(), ["p1", "p2", "p3"], cal_matchers(), cal_filters(), rules.SetMode.Or, rules.SetMode.Or, 4u64, tok)
+                }
+                assert res.sent == 3u64 && res.succeeded == 2u64 && res.eligible == 1u64
+                assert !res.filter.is_some()
+                assert calibrate.describe(res).contains("insufficient matching probes")
+            }
+        }
+    }
+}
+
+test "user filters decide probe eligibility" {
+    provide { std.sys.Clock.Test } {
+        let script: Vec<FakeEntry> = [
+            entry("/p1", 200u16, "same", ""),
+            entry("/p2", 200u16, "same", ""),
+        ]
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { pacer.Pacer.Immediate } {
+                let f = rules.FilterSet { status: Option.Some(rules.RangeSpec.parse("200")?) }
+                let res = scope {
+                    let tok = std.tasks.scope_token()
+                    calibrate.calibrate(cal_tpl(), ["p1", "p2"], cal_matchers(), f, rules.SetMode.Or, rules.SetMode.Or, 4u64, tok)
+                }
+                assert res.eligible == 0u64 && !res.filter.is_some()
+            }
+        }
+    }
+}
+
+test "pre-cancelled calibration sends no probe requests" {
+    provide { std.sys.Clock.Test } {
+        let script: Vec<FakeEntry> = [
+            entry("/p1", 200u16, "same", ""),
+            entry("/p2", 200u16, "same", ""),
+        ]
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { pacer.Pacer.Immediate } {
+                let res = scope {
+                    let tok = std.tasks.scope_token()
+                    tok.cancel()
+                    calibrate.calibrate(cal_tpl(), ["p1", "p2"], cal_matchers(), cal_filters(), rules.SetMode.Or, rules.SetMode.Or, 4u64, tok)
+                }
+                assert res.sent == 0u64 && res.eligible == 0u64
+                assert FakeCtrl.requests().len() == 0u64
+            }
+        }
+    }
+}
+
+test "calibration sends custom probe strings verbatim" {
+    provide { std.sys.Clock.Test } {
+        let script: Vec<FakeEntry> = [
+            entry("/custom-alpha", 200u16, "x", ""),
+            entry("/custom-beta", 200u16, "x", ""),
+        ]
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { pacer.Pacer.Immediate } {
+                let res = scope {
+                    let tok = std.tasks.scope_token()
+                    calibrate.calibrate(cal_tpl(), ["custom-alpha", "custom-beta"], cal_matchers(), cal_filters(), rules.SetMode.Or, rules.SetMode.Or, 4u64, tok)
+                }
+                assert res.filter.describe() == "size=1"
+                let urls: Vec<str> = FakeCtrl.requests()
+                assert urls.len() == 2u64
+                assert urls[0].ends_with("/custom-alpha") || urls[1].ends_with("/custom-alpha")
+                assert urls[0].ends_with("/custom-beta") || urls[1].ends_with("/custom-beta")
+            }
+        }
+    }
+}
+
+priv layer CalCancelPacer: pacer.Pacer {
+    fn acquire() fails { std.tasks.Cancelled } {
+        fail std.tasks.Cancelled {}
+    }
+}
+
+test "cancelled pacer leaves probes unsent" {
+    provide { std.sys.Clock.Test } {
+        let script: Vec<FakeEntry> = [
+            entry("/p1", 200u16, "same", ""),
+            entry("/p2", 200u16, "same", ""),
+        ]
+        provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, FakeTransport(script) } {
+            provide { CalCancelPacer } {
+                let res = scope {
+                    let tok = std.tasks.scope_token()
+                    calibrate.calibrate(cal_tpl(), ["p1", "p2"], cal_matchers(), cal_filters(), rules.SetMode.Or, rules.SetMode.Or, 4u64, tok)
+                }
+                assert res.sent == 0u64 && res.eligible == 0u64
+                assert FakeCtrl.requests().len() == 0u64
+            }
+        }
+    }
+}

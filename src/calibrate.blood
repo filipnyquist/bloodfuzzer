@@ -150,6 +150,69 @@ priv fn choose_filter(
     }
 }
 
+priv fn probe_one(
+    tpl: bloodfuzzer.template.RequestTemplate,
+    probe: str,
+    matchers: bloodfuzzer.rules.MatcherSet,
+    filters: bloodfuzzer.rules.FilterSet,
+    mmode: bloodfuzzer.rules.SetMode,
+    fmode: bloodfuzzer.rules.SetMode,
+    cancel: std.tasks.CancelToken,
+) -> ProbeSample needs { std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer } {
+    let input: str = probe.clone()
+    if cancel.is_cancelled() {
+        return ProbeSample { input, sent: false, succeeded: false, eligible: false, length: 0u64, words: 0u64, lines: 0u64 }
+    }
+    try {
+        bloodfuzzer.pacer.Pacer.acquire()?
+    } catch {
+        std.tasks.Cancelled { .. } => return ProbeSample { input, sent: false, succeeded: false, eligible: false, length: 0u64, words: 0u64, lines: 0u64 },
+    }
+    if cancel.is_cancelled() {
+        return ProbeSample { input, sent: false, succeeded: false, eligible: false, length: 0u64, words: 0u64, lines: 0u64 }
+    }
+    let req: bloodfuzzer.http_types.Request = tpl.render(probe.clone())
+    let sent: Result<bloodfuzzer.http_types.Response, bloodfuzzer.http_types.TransportError> = try {
+        std.Result.Ok(bloodfuzzer.http_types.Transport.send(req)?)
+    } catch {
+        e => std.Result.Err(e),
+    }
+    match sent {
+        std.Result.Err { .. } => ProbeSample { input, sent: true, succeeded: false, eligible: false, length: 0u64, words: 0u64, lines: 0u64 },
+        std.Result.Ok { value } => {
+            let body: [u8] = value.body.view_of()
+            let length: u64 = body.len()
+            let words: u64 = bloodfuzzer.metrics.count_words(body)
+            let lines: u64 = bloodfuzzer.metrics.count_lines(body)
+            let eligible: bool = bloodfuzzer.rules.evaluate(matchers, filters, mmode, fmode, value.status, length, words, lines) is bloodfuzzer.rules.Decision.Match
+            ProbeSample { input, sent: true, succeeded: true, eligible, length, words, lines }
+        },
+    }
+}
+
+/// Runs probes through the configured transport/pacer and analyzes the samples.
+pub fn calibrate(
+    tpl: bloodfuzzer.template.RequestTemplate,
+    probes: Vec<str>,
+    matchers: bloodfuzzer.rules.MatcherSet,
+    filters: bloodfuzzer.rules.FilterSet,
+    mmode: bloodfuzzer.rules.SetMode,
+    fmode: bloodfuzzer.rules.SetMode,
+    max_concurrency: u64,
+    cancel: std.tasks.CancelToken,
+) -> CalibrationResult needs { std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer } {
+    let n: u64 = probes.len()
+    if n == 0u64 || cancel.is_cancelled() {
+        return analyze([])
+    }
+    let workers: u64 = if max_concurrency < n { max_concurrency } else { n }
+    let workers: u64 = if workers > 64u64 { 64u64 } else if workers == 0u64 { 1u64 } else { workers }
+    let samples: Vec<ProbeSample> = std.tasks.for_n_bounded<ProbeSample>(n, workers, |i: u64| -> ProbeSample {
+        probe_one(tpl, probes[i].clone(), matchers, filters, mmode, fmode, cancel)
+    })
+    analyze(samples)
+}
+
 /// User-facing calibration status line for stderr.
 pub fn describe(result: CalibrationResult) -> str {
     if result.filter.is_some() {
