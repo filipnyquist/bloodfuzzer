@@ -1,6 +1,336 @@
-/// MCP stdio server.
+/// MCP stdio server exposing a synchronous `fuzz` tool over newline-delimited JSON-RPC 2.0.
 namespace bloodfuzzer.mcp;
 
-pub fn run_stdio() {
-    ()
+priv const EMPTY_OBJ: [u8; 2] = [123u8, 125u8]
+priv const PROTOCOL_VERSION: str = "2026-07-28"
+
+priv const INIT_RESULT: str = r#"{"protocolVersion":"2026-07-28","capabilities":{"tools":{}},"serverInfo":{"name":"bloodfuzzer","version":"0.1.0"},"instructions":"URL-path fuzzer. Call fuzz with a target URL template containing FUZZ (or a custom keyword) and a wordlist path. Runs synchronously; results are capped by limit."}"#
+
+priv const DISCOVER_RESULT: str = r#"{"protocolVersion":"2026-07-28","supportedVersions":["2026-07-28","2025-11-25","2025-06-18","2025-03-26"],"capabilities":{"tools":{}},"serverInfo":{"name":"bloodfuzzer","version":"0.1.0"},"instructions":"URL-path fuzzer. Call fuzz with a target URL template containing FUZZ (or a custom keyword) and a wordlist path. Runs synchronously; results are capped by limit."}"#
+
+priv const TOOLS_JSON: str = r#"[{"name":"fuzz","description":"Run URL path discovery and return a JSON payload with stats, calibration status, matched results, and errors. Runs synchronously.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Target URL template containing the keyword (default FUZZ)"},"wordlist":{"type":"string","description":"Wordlist path, or path:KEYWORD"},"method":{"type":"string","default":"GET"},"headers":{"type":"array","items":{"type":"string"},"description":"Raw 'Name: Value' headers"},"cookie":{"type":"string"},"data":{"type":"string"},"threads":{"type":"integer","minimum":1,"maximum":64,"default":40},"rate":{"type":"integer","minimum":0,"default":0},"timeout":{"type":"integer","minimum":1,"default":10},"mc":{"type":"string"},"ms":{"type":"string"},"mw":{"type":"string"},"ml":{"type":"string"},"fc":{"type":"string"},"fs":{"type":"string"},"fw":{"type":"string"},"fl":{"type":"string"},"mmode":{"type":"string","enum":["or","and"],"default":"or"},"fmode":{"type":"string","enum":["or","and"],"default":"or"},"autocalibrate":{"type":"boolean","default":false},"acc":{"type":"array","items":{"type":"string"},"description":"Custom calibration probes (at least 2)"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100,"description":"Maximum matched results returned"}},"required":["url","wordlist"]}}]"#
+
+/// Decoded arguments for the MCP `fuzz` tool.
+@derive(std.Json)
+pub struct FuzzArgs {
+    pub url: str = ""
+    pub wordlist: str = ""
+    pub method: str = "GET"
+    pub headers: Vec<str> = []
+    pub cookie: str = ""
+    pub data: str = ""
+    pub threads: u64 = 40u64
+    pub rate: u64 = 0u64
+    pub timeout: u64 = 10u64
+    pub mc: str = ""
+    pub ms: str = ""
+    pub mw: str = ""
+    pub ml: str = ""
+    pub fc: str = ""
+    pub fs: str = ""
+    pub fw: str = ""
+    pub fl: str = ""
+    pub mmode: str = "or"
+    pub fmode: str = "or"
+    pub autocalibrate: bool = false
+    pub acc: Vec<str> = []
+    pub limit: u64 = 100u64
+}
+
+/// One JSON-RPC reply; notifications have `has_response == false`.
+pub struct McpReply {
+    pub body: str,
+    pub has_response: bool,
+}
+
+priv fn rpc_ok(id_raw: str, result_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":${result_json}}"
+}
+
+priv fn rpc_err(id_raw: str, code: i32, message: str) -> str {
+    let quoted: str = std.json.encode<str>(message)
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"error\":{\"code\":${code},\"message\":${quoted}}}"
+}
+
+priv fn tool_result(text: str, is_error: bool) -> str {
+    let q: str = std.json.encode<str>(text)
+    let err: str = if is_error { "true" } else { "false" }
+    "{\"content\":[{\"type\":\"text\",\"text\":${q}}],\"isError\":${err}}"
+}
+
+priv fn cursor_str(c: std.json.Cursor, key: str) -> str {
+    match c.opt_str(key) ?? Option.None {
+        Option.Some { value: v } => v,
+        Option.None => "",
+    }
+}
+
+priv fn opt_text(v: str) -> Option<str> {
+    if v.is_empty() {
+        Option.None
+    } else {
+        Option.Some(v.clone())
+    }
+}
+
+priv fn parse_mode(text: str) -> Option<bloodfuzzer.rules.SetMode> {
+    if std.text.eq_ignore_ascii_case(text, "or") {
+        return Option.Some(bloodfuzzer.rules.SetMode.Or)
+    }
+    if std.text.eq_ignore_ascii_case(text, "and") {
+        return Option.Some(bloodfuzzer.rules.SetMode.And)
+    }
+    Option.None
+}
+
+priv fn mcp_reactor(threads: u64) -> http.ClientReactorConfig {
+    http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+        .with_max_conns_per_host(threads)
+        .with_max_idle_per_host(threads)
+        .with_max_idle_total(threads)
+}
+
+priv fn run_fuzz_tool(a: FuzzArgs) -> (str, bool) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll,
+    std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks,
+} {
+    if a.wordlist.is_empty() {
+        return ("wordlist is required", true)
+    }
+    let mmode: bloodfuzzer.rules.SetMode = match parse_mode(a.mmode) {
+        Option.Some { value } => value,
+        Option.None => return ("mmode must be 'or' or 'and'", true),
+    }
+    let fmode: bloodfuzzer.rules.SetMode = match parse_mode(a.fmode) {
+        Option.Some { value } => value,
+        Option.None => return ("fmode must be 'or' or 'and'", true),
+    }
+    let cargs: bloodfuzzer.args.Args = bloodfuzzer.args.Args {
+        url: a.url.clone(),
+        wordlist: a.wordlist.clone(),
+        method: a.method.clone(),
+        headers: a.headers.clone(),
+        cookie: opt_text(a.cookie),
+        data: a.data.clone(),
+        threads: a.threads,
+        rate: a.rate,
+        timeout: a.timeout,
+        mc: opt_text(a.mc),
+        ms: opt_text(a.ms),
+        mw: opt_text(a.mw),
+        ml: opt_text(a.ml),
+        fc: opt_text(a.fc),
+        fs: opt_text(a.fs),
+        fw: opt_text(a.fw),
+        fl: opt_text(a.fl),
+        mode: mmode,
+        fmode,
+        json: false,
+        output: Option.None,
+        of: Option.None,
+        silent: true,
+        autocalibrate: a.autocalibrate,
+        acc: a.acc.clone(),
+    }
+    let cfg: bloodfuzzer.config.Config = try {
+        bloodfuzzer.config.from_args(cargs)?
+    } catch {
+        bloodfuzzer.config.ConfigError { message } => return ("config error: $message", true),
+    }
+    let threads: u64 = cfg.threads
+    let timeout_ms: u64 = cfg.timeout_ms
+    let rate: u64 = cfg.rate
+    let limit: u64 = if a.limit == 0u64 { 100u64 } else if a.limit > 1_000u64 { 1_000u64 } else { a.limit }
+    let reactor: http.ClientReactorConfig = mcp_reactor(threads)
+    provide { http.DnsLookup } {
+        provide { http.Client.Reactor(reactor) } {
+            provide { bloodfuzzer.http_types.Transport.Http(timeout_ms) } {
+                provide { bloodfuzzer.pacer.Pacer.Live(rate) } {
+                    scope {
+                        let tok = std.tasks.scope_token()
+                        let cal: Option<bloodfuzzer.calibrate.CalibrationResult> = bloodfuzzer.scan.prepare(cfg, tok)
+                        let cal_text: str = match cal {
+                            Option.Some { value } => bloodfuzzer.calibrate.describe(value),
+                            Option.None => "",
+                        }
+                        let baseline: bloodfuzzer.rules.BaselineFilter = match cal {
+                            Option.Some { value } => value.filter,
+                            Option.None => bloodfuzzer.rules.BaselineFilter.none(),
+                        }
+                        let rows: Vec<bloodfuzzer.engine.ResultRow> = []
+                        let errors: Vec<bloodfuzzer.engine.RunError> = []
+                        let results_truncated: bool = false
+                        let errors_truncated: bool = false
+                        let outcome: Result<bloodfuzzer.engine.Stats, bloodfuzzer.engine.EngineError> = bloodfuzzer.scan.fuzz(
+                            cfg,
+                            baseline,
+                            tok,
+                            |ev: bloodfuzzer.engine.RunEvent| -> bool {
+                                match ev {
+                                    bloodfuzzer.engine.RunEvent.Result { row } => {
+                                        if rows.len() < limit {
+                                            rows.push(row.clone())
+                                        } else {
+                                            results_truncated = true
+                                        }
+                                    },
+                                    bloodfuzzer.engine.RunEvent.Error { err } => {
+                                        if errors.len() < 20u64 {
+                                            errors.push(err.clone())
+                                        } else {
+                                            errors_truncated = true
+                                        }
+                                    },
+                                }
+                                true
+                            },
+                        )
+                        match outcome {
+                            std.Result.Ok { value } => {
+                                let payload: str = bloodfuzzer.output.format_scan_result_json(
+                                    cfg,
+                                    value,
+                                    rows,
+                                    bloodfuzzer.output.ScanTruncation { results: results_truncated, errors: errors_truncated },
+                                    errors,
+                                    cal_text,
+                                )
+                                (payload, false)
+                            },
+                            std.Result.Err { error } => match error {
+                                bloodfuzzer.engine.EngineError.EmptyWordlist { malformed } => {
+                                    ("wordlist has no usable lines (skipped $malformed malformed)", true)
+                                },
+                                bloodfuzzer.engine.EngineError.Io { .. } => {
+                                    ("cannot read wordlist '${cfg.wordlist_path}'", true)
+                                },
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Dispatches one newline-delimited JSON-RPC request into an MCP reply.
+pub fn dispatch(payload: str) -> McpReply needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll,
+    std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks,
+} {
+    let src: Vec<u8> = std.bytes.of_str(payload)
+    let root: std.json.Cursor = std.json.Cursor.new(src.view_of())
+    let valid: bool = try {
+        let _v = std.json.decode_value_bytes(src.view_of(), std.json.MAX_DEPTH)?
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !valid {
+        return McpReply { body: rpc_err("null", -32700, "parse error"), has_response: true }
+    }
+    let id_opt: Option<std.json.Cursor> = root.get_field("id") ?? Option.None
+    let id_raw: str = match id_opt {
+        Option.Some { value: ic } => {
+            let raw: [u8] = ic.raw() ?? []
+            if raw.len == 0u64 { "null" } else { std.text.from_utf8_lossy(raw) }
+        },
+        Option.None => "null",
+    }
+    let has_id: bool = id_opt is Option.Some { .. }
+    let method: str = cursor_str(root, "method")
+    if method.len == 0u64 {
+        return McpReply { body: rpc_err(id_raw, -32600, "invalid request: missing method"), has_response: true }
+    }
+    if method.starts_with("notifications/") {
+        return McpReply { body: "", has_response: false }
+    }
+    if !has_id {
+        return McpReply { body: "", has_response: false }
+    }
+    let params: std.json.Cursor = match root.get_field("params") ?? Option.None {
+        Option.Some { value: pc } => pc,
+        Option.None => std.json.Cursor.new(EMPTY_OBJ),
+    }
+    if method == "initialize" {
+        return McpReply { body: rpc_ok(id_raw, INIT_RESULT), has_response: true }
+    }
+    if method == "server/discover" {
+        return McpReply { body: rpc_ok(id_raw, DISCOVER_RESULT), has_response: true }
+    }
+    if method == "ping" {
+        return McpReply { body: rpc_ok(id_raw, "{}"), has_response: true }
+    }
+    if method == "tools/list" {
+        return McpReply { body: rpc_ok(id_raw, "{\"tools\":${TOOLS_JSON}}"), has_response: true }
+    }
+    if method == "tools/call" {
+        let name: str = cursor_str(params, "name")
+        if name.len == 0u64 {
+            return McpReply { body: rpc_err(id_raw, -32602, "missing tool name"), has_response: true }
+        }
+        if name != "fuzz" {
+            return McpReply { body: rpc_err(id_raw, -32602, "unknown tool: $name"), has_response: true }
+        }
+        let ac: std.json.Cursor = match params.get_field("arguments") ?? Option.None {
+            Option.Some { value } => value,
+            Option.None => std.json.Cursor.new(EMPTY_OBJ),
+        }
+        let parsed: FuzzArgs = try {
+            ac.decode<FuzzArgs>()?
+        } catch {
+            std.json.Bad { .. } => return McpReply { body: rpc_err(id_raw, -32602, "invalid arguments"), has_response: true },
+        }
+        let outcome: (str, bool) = run_fuzz_tool(parsed)
+        let result_json: str = tool_result(outcome.0, outcome.1)
+        return McpReply { body: rpc_ok(id_raw, result_json), has_response: true }
+    }
+    McpReply { body: rpc_err(id_raw, -32601, "method not found: $method"), has_response: true }
+}
+
+/// Runs the stdio transport until EOF; stdout carries only newline-delimited JSON-RPC.
+pub fn run_stdio() needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll,
+    std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks, std.sys.Stdio,
+} {
+    let pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let incoming: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8_192u64)
+        let n: u64 = try {
+            std.sys.Stdio.read_in(mut incoming)?
+        } catch {
+            std.sys.IoError { .. } => break,
+        }
+        if n == 0u64 {
+            break
+        }
+        pending.push_bytes(incoming.view_of())
+        loop {
+            let view: [u8] = pending.view_of()
+            let nl: u64 = std.bytes.find_byte(view, 0u64, view.len(), 10u8)
+            if nl >= view.len() {
+                break
+            }
+            let line: str = std.text.from_utf8_lossy(view[0..nl]).trim()
+            pending.consume(nl + 1u64)
+            if line.is_empty() {
+                continue
+            }
+            let reply: McpReply = dispatch(line)
+            if reply.has_response {
+                let out: str = "${reply.body}\n"
+                let wrote: bool = try {
+                    std.sys.Stdio.write_out(out)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+                if !wrote {
+                    return
+                }
+            }
+        }
+    }
 }

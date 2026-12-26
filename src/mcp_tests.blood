@@ -1,0 +1,129 @@
+namespace bloodfuzzer;
+
+test "mcp dispatch handles protocol methods and errors" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let init = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+        assert init.has_response
+        assert init.body.starts_with("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":")
+        assert init.body.contains("\"protocolVersion\":\"2026-07-28\"")
+        assert init.body.contains("\"name\":\"bloodfuzzer\"")
+        assert init.body.contains("\"tools\":{}")
+
+        let disc = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":\"d\",\"method\":\"server/discover\"}")
+        assert disc.body.contains("\"id\":\"d\"") && disc.body.contains("2025-11-25")
+
+        let ping = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")
+        assert ping.body == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"
+
+        let note = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+        assert !note.has_response
+
+        let tools = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}")
+        assert tools.body.contains("\"name\":\"fuzz\"")
+        assert tools.body.contains("\"url\"") && tools.body.contains("\"wordlist\"") && tools.body.contains("\"limit\"")
+
+        let unknown = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nope\"}")
+        assert unknown.body.contains("-32601")
+
+        let bad = mcp.dispatch("{")
+        assert bad.body.contains("-32700")
+
+        let missing = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":5}")
+        assert missing.body.contains("-32600")
+
+        let bad_tool = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\",\"arguments\":{}}}")
+        assert bad_tool.body.contains("-32602")
+
+        let cfg_err = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"fuzz\",\"arguments\":{\"wordlist\":\"words.txt\"}}}")
+        assert cfg_err.body.contains("\"isError\":true")
+        assert cfg_err.body.contains("URL must start")
+    }
+}
+
+priv fn mcp_req_path(raw: [u8]) -> str {
+    let n: u64 = raw.len()
+    let first: u64 = std.bytes.find_byte(raw, 0u64, n, ' ')
+    if first >= n { return "" }
+    let rest: u64 = first + 1u64
+    let second: u64 = std.bytes.find_byte(raw, rest, n, ' ')
+    if second >= n { return "" }
+    std.text.from_utf8_lossy(raw[rest..second])
+}
+
+priv fn mcp_serve_one(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let client: std.os.Fd = try {
+        std.sys.Net.accept(listener)?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    let _ = try {
+        std.sys.Net.recv_upto(client, mut rx, 4096u64)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Net.close_quiet(move client)
+            return false
+        },
+    }
+    let path: str = mcp_req_path(rx.view_of())
+    let body: str = if path == "/real" {
+        "real page content"
+    } else if path == "/second" {
+        "another real result"
+    } else {
+        "noise baseline"
+    }
+    let resp: str = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+    let sent: bool = try {
+        std.sys.Net.send(client, resp)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.Net.close_quiet(move client)
+    sent
+}
+
+test "mcp fuzz tool runs calibration, honors limit, and returns structured payload" {
+    if std.perf.steps() != 0u64 || (std.os.target() is .Wasm) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-mcp1")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let words: str = std.path.join(std.r#test.TempDir.path(dir), "words.txt")
+        std.sys.Fs.write(words, std.bytes.of_str("real\nsecond\nmissing\n"))?
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let reply_body: str = scope {
+            let srv = fork {
+                for _ in 0..5u64 { let _ = mcp_serve_one(listener) }
+            }
+            let req: str = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"fuzz\",\"arguments\":{\"url\":\"http://127.0.0.1:${port}/FUZZ\",\"wordlist\":\"${words}\",\"autocalibrate\":true,\"acc\":[\"nope-one\",\"nope-two\"],\"limit\":1,\"mc\":\"200\"}}}"
+            let reply: mcp.McpReply = mcp.dispatch(req)
+            let _ = std.tasks.Task.join_ok(move srv)
+            reply.body
+        }
+        assert reply_body.contains("\"jsonrpc\":\"2.0\",\"id\":9")
+        assert reply_body.contains("\"isError\":false")
+        assert reply_body.contains("calibration: filtered size=14 (2/2 probes)")
+        assert reply_body.contains("\\\"matches\\\":2")
+        assert reply_body.contains("\\\"results_truncated\\\":true")
+        assert reply_body.contains("\\\"FUZZ\\\":\\\"real\\\"") || reply_body.contains("\\\"FUZZ\\\":\\\"second\\\"")
+    }
+}
+
+test "mcp stdio loop keeps stdout pure json-rpc" {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Fixed, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live,
+        std.tasks.PoolTasks, std.sys.Stdio.Capture,
+    } {
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
+        mcp.run_stdio()
+        let out: str = std.sys.Stdio.Capture.stdout_text()?
+        let lines: Vec<str> = out.lines()
+        assert lines.len() == 2u64
+        assert lines[0] == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+        assert lines[1].contains("\"id\":2") && lines[1].contains("\"name\":\"fuzz\"")
+    }
+}

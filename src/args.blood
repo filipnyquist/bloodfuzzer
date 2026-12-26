@@ -67,5 +67,5 @@ pub enum Command {
 }
 
 /// Options for `bloodfuzzer mcp` (no options yet; help still works).
-@derive(cli.Command)
+@derive(cli.Command, std.Copy)
 pub struct McpArgs {}

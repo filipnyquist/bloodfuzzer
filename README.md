@@ -38,6 +38,8 @@
   ffuf-compatible result keys.
 - **Graceful interrupts**: Ctrl-C/SIGTERM cancel in-flight work, flush partial results, and still
   write the report.
+- **MCP server** (`bloodfuzzer mcp`): stdio JSON-RPC server exposing a `fuzz` tool for agents, with
+  the same validated config, autocalibration, engine, and result schema as the CLI.
 - **Pure Blood** implementation with zero `unsafe` and no FFI.
 
 ## Build
@@ -119,6 +121,44 @@ implies `-ac`; at least two non-empty probes are required.
 - Calibration is a single shared baseline for the run (per-host calibration is a later milestone).
   Probe transport errors are ignored; Ctrl-C during probing cancels promptly and still flushes the
   report.
+
+## MCP server
+
+`bloodfuzzer mcp` runs an MCP stdio server (newline-delimited JSON-RPC 2.0, protocol version
+`2026-07-28`; `server/discover` reports compatible versions). stdout carries only protocol
+messages, so it can be wired straight into an MCP client:
+
+```sh
+bloodfuzzer mcp
+```
+
+Supported methods: `initialize`, `server/discover`, `ping`, `notifications/*`, `tools/list`, and
+`tools/call`. The single `fuzz` tool accepts the same knobs as the CLI:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "fuzz",
+    "arguments": {
+      "url": "https://target/FUZZ",
+      "wordlist": "wordlist.txt",
+      "mc": "200,301,403",
+      "autocalibrate": true,
+      "limit": 100
+    }
+  }
+}
+```
+
+`fuzz` arguments: `url` and `wordlist` (required), plus `method`, `headers`, `cookie`, `data`,
+`threads`, `rate`, `timeout`, `mc/ms/mw/ml`, `fc/fs/fw/fl`, `mmode/fmode`, `autocalibrate`, `acc`,
+and `limit` (1–1000, default 100). The tool runs synchronously and returns a JSON text payload with
+`schema_version: 1`, exact `stats`, the `calibration` status line, up to `limit` matched `results`
+(with `results_truncated`), and up to 20 error details (with `errors_truncated`). Config or fatal
+wordlist failures return a tool result with `isError: true`.
 
 ## Flags
 
@@ -220,8 +260,10 @@ CSV reports have columns `input,url,status,length,words,lines,content-type,redir
 src/main.blood        entry, host/services provisioning, calibration wiring, signal handling
 src/args.blood        ffuf-style CLI surface
 src/config.blood      validation and normalized run configuration
+src/scan.blood        shared calibration + fuzz execution for CLI and MCP
 src/engine.blood      bounded batch engine, pacing, events, stats
 src/calibrate.blood   autocalibration probes and analysis
+src/mcp.blood         MCP stdio JSON-RPC server and fuzz tool
 src/rules.blood       matchers, filters, baseline filter service
 src/transport.blood   pkg/http client transport layer
 src/wordlist.blood    streaming wordlist batches
@@ -236,9 +278,10 @@ docs/superpowers/     design specs and implementation plans
 Current v1 limits: worker concurrency caps at 64 (`std.tasks` combinator limit), literal
 substitution only (no encoders), no recursion, no vhost/param modes, no raw `-request` files, no
 proxy/auth helpers, no regex/time matchers, no multiple-wordlist modes, no per-host calibration
-(`-ach`) or custom strategy files, and no MCP server yet. `pkg/http` dials IPv4 only and has no
-skip-TLS-verify option in this version. Autocalibration is available now via `-ac`/`-acc`; an MCP
-server over the same engine is planned next.
+(`-ach`) or custom strategy files. MCP is stdio-only and synchronous (no async jobs, progress
+notifications, or HTTP transport). `pkg/http` dials IPv4 only and has no skip-TLS-verify option in
+this version. Autocalibration (`-ac`/`-acc`) and the MCP server are available now; recursion,
+regex/time matchers, and raw request files are the next roadmap candidates.
 
 ## Credits
 
