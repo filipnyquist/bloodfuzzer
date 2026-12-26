@@ -41,9 +41,9 @@ priv fn token_hex(seed: Vec<u8>, mix: u8) -> str {
 
 /// Builds the four built-in probes from a 12-byte seed: plain, plain, dotfile, directory.
 pub fn default_probes_deterministic(seed: Vec<u8>) -> Vec<str> {
-    let t0: str = token_hex(seed.clone(), 0u8)
-    let t1: str = token_hex(seed.clone(), 1u8)
-    let t2: str = token_hex(seed.clone(), 2u8)
+    let t0: str = token_hex(seed, 0u8)
+    let t1: str = token_hex(seed, 1u8)
+    let t2: str = token_hex(seed, 2u8)
     let t3: str = token_hex(seed, 3u8)
     [
         t0,
@@ -171,7 +171,7 @@ priv fn probe_one(
     if cancel.is_cancelled() {
         return ProbeSample { input, sent: false, succeeded: false, eligible: false, length: 0u64, words: 0u64, lines: 0u64 }
     }
-    let req: bloodfuzzer.http_types.Request = tpl.render(probe.clone())
+    let req: bloodfuzzer.http_types.Request = tpl.render(probe)
     let sent: Result<bloodfuzzer.http_types.Response, bloodfuzzer.http_types.TransportError> = try {
         std.Result.Ok(bloodfuzzer.http_types.Transport.send(req)?)
     } catch {

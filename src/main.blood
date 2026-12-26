@@ -23,6 +23,44 @@ priv fn reactor_config(threads: u64) -> http.ClientReactorConfig {
         .with_max_idle_total(threads)
 }
 
+priv fn choose_baseline(
+    autocalibrate: bool,
+    custom_probes: Vec<str>,
+    tpl: template.RequestTemplate,
+    matchers: rules.MatcherSet,
+    filters: rules.FilterSet,
+    mmode: rules.SetMode,
+    fmode: rules.SetMode,
+    threads: u64,
+    tok: std.tasks.CancelToken,
+    silent: bool,
+) -> rules.BaselineFilter needs {
+    std.tasks.Tasks, http_types.Transport, pacer.Pacer, std.sys.Random, std.sys.Stdio,
+} {
+    if !autocalibrate {
+        return rules.BaselineFilter.none()
+    }
+    let probes: Vec<str> = if custom_probes.len() > 0u64 {
+        custom_probes.clone()
+    } else {
+        calibrate.default_probes()
+    }
+    let cal: calibrate.CalibrationResult = calibrate.calibrate(
+        tpl,
+        probes,
+        matchers,
+        filters,
+        mmode,
+        fmode,
+        threads,
+        tok,
+    )
+    if !silent {
+        std.sys.Stdio.eprintln(calibrate.describe(cal))
+    }
+    cal.filter
+}
+
 priv fn run_all(parsed: args.Args) -> u8 needs {
     std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock,
     std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks,
@@ -45,6 +83,8 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
     let fmode: rules.SetMode = cfg.fmode
     let matchers: rules.MatcherSet = cfg.matchers.clone()
     let filters: rules.FilterSet = cfg.filters.clone()
+    let autocalibrate: bool = cfg.autocalibrate
+    let custom_probes: Vec<str> = cfg.calibration_probes.clone()
     let tpl: template.RequestTemplate = template.RequestTemplate {
         method: cfg.method.clone(),
         url_template: cfg.url_template.clone(),
@@ -68,16 +108,19 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
         provide { http.Client.Reactor(reactor) } {
             provide { http_types.Transport.Http(timeout_ms) } {
                 provide { pacer.Pacer.Live(rate) } {
-                    provide { rules.Rules.Fixed(matchers, filters, mmode, fmode) } {
-                        let watcher_opt: Option<std.sys.SignalWatcher> = try {
-                            Option.Some(signal.open_watcher()?)
-                        } catch {
-                            std.sys.IoError { .. } => Option.None,
-                        }
-                        match watcher_opt {
-                            Option.None => {
-                                let outcome: Result<engine.Stats, engine.EngineError> = scope {
-                                    let tok = std.tasks.scope_token()
+                    let watcher_opt: Option<std.sys.SignalWatcher> = try {
+                        Option.Some(signal.open_watcher()?)
+                    } catch {
+                        std.sys.IoError { .. } => Option.None,
+                    }
+                    match watcher_opt {
+                        Option.None => {
+                            let outcome: Result<engine.Stats, engine.EngineError> = scope {
+                                let tok = std.tasks.scope_token()
+                                let baseline: rules.BaselineFilter = choose_baseline(
+                                    autocalibrate, custom_probes, tpl, matchers, filters, mmode, fmode, threads, tok, silent,
+                                )
+                                provide { rules.Rules.WithBaseline(matchers, filters, mmode, fmode, baseline) } {
                                     try {
                                         std.Result.Ok(engine.run(path.clone(), tpl, engine_cfg, tok, |ev: engine.RunEvent| -> bool {
                                             rep.on_event(ev)
@@ -86,78 +129,85 @@ priv fn run_all(parsed: args.Args) -> u8 needs {
                                         e => std.Result.Err(e),
                                     }
                                 }
-                                match outcome {
-                                    std.Result.Ok { value } => rep.finish(value),
-                                    std.Result.Err { error } => match error {
-                                        engine.EngineError.EmptyWordlist { malformed } => {
-                                            std.sys.Stdio.eprintln("bloodfuzzer: wordlist has no usable lines (skipped $malformed malformed)")
-                                            1u8
-                                        },
-                                        engine.EngineError.Io { .. } => {
-                                            std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
-                                            1u8
-                                        },
+                            }
+                            match outcome {
+                                std.Result.Ok { value } => rep.finish(value),
+                                std.Result.Err { error } => match error {
+                                    engine.EngineError.EmptyWordlist { malformed } => {
+                                        std.sys.Stdio.eprintln("bloodfuzzer: wordlist has no usable lines (skipped $malformed malformed)")
+                                        1u8
                                     },
-                                }
-                            },
-                            Option.Some(watcher) => {
-                                let ch: std.sync.Channel<std.sys.SignalWatcher> = std.sync.Channel.new<std.sys.SignalWatcher>(1u64)
-                                match ch.send(watcher) {
-                                    std.Result.Ok { .. } => (),
-                                    std.Result.Err { error } => match error {
-                                        std.sync.SendError.Full { item } => { let _ = signal.close_quiet(move item) },
-                                        std.sync.SendError.Closed { item } => { let _ = signal.close_quiet(move item) },
+                                    engine.EngineError.Io { .. } => {
+                                        std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
+                                        1u8
                                     },
-                                }
-                                let result_code: u8 = scope {
-                                    let tok = std.tasks.scope_token()
-                                    let watcher_task = fork {
-                                        let maybe: Option<std.sys.SignalWatcher> = try {
-                                            Option.Some(ch.recv()?)
-                                        } catch {
-                                            std.sync.ChannelClosed { .. } => Option.None,
-                                        }
-                                        match maybe {
-                                            Option.Some(w) => signal.watch_handle(move w, tok),
-                                            Option.None => 0u32,
-                                        }
+                                },
+                            }
+                        },
+                        Option.Some(watcher) => {
+                            let ch: std.sync.Channel<std.sys.SignalWatcher> = std.sync.Channel.new<std.sys.SignalWatcher>(1u64)
+                            match ch.send(watcher) {
+                                std.Result.Ok { .. } => (),
+                                std.Result.Err { error } => match error {
+                                    std.sync.SendError.Full { item } => { let _ = signal.close_quiet(move item) },
+                                    std.sync.SendError.Closed { item } => { let _ = signal.close_quiet(move item) },
+                                },
+                            }
+                            let result_code: u8 = scope {
+                                let tok = std.tasks.scope_token()
+                                let watcher_task = fork {
+                                    let maybe: Option<std.sys.SignalWatcher> = try {
+                                        Option.Some(ch.recv()?)
+                                    } catch {
+                                        std.sync.ChannelClosed { .. } => Option.None,
                                     }
-                                    let outcome: Result<engine.Stats, engine.EngineError> = try {
+                                    match maybe {
+                                        Option.Some(w) => signal.watch_handle(move w, tok),
+                                        Option.None => 0u32,
+                                    }
+                                }
+                                let baseline: rules.BaselineFilter = choose_baseline(
+                                    autocalibrate, custom_probes, tpl, matchers, filters, mmode, fmode, threads, tok, silent,
+                                )
+                                let outcome: Result<engine.Stats, engine.EngineError> = provide {
+                                    rules.Rules.WithBaseline(matchers, filters, mmode, fmode, baseline)
+                                } {
+                                    try {
                                         std.Result.Ok(engine.run(path.clone(), tpl, engine_cfg, tok, |ev: engine.RunEvent| -> bool {
                                             rep.on_event(ev)
                                         })?)
                                     } catch {
                                         e => std.Result.Err(e),
                                     }
-                                    tok.cancel()
-                                    let sig_code: u32 = std.tasks.Task.join_ok(move watcher_task)
-                                    std.sync.Channel.close_drain<std.sys.SignalWatcher>(move ch, |move w: std.sys.SignalWatcher| -> () { let _ = signal.close_quiet(move w) })
-                                    match outcome {
-                                        std.Result.Ok { value } => {
-                                            let finish_code: u8 = rep.finish(value)
-                                            if sig_code != 0u32 {
-                                                sig_code.to_u8()
-                                            } else if finish_code != 0u8 {
-                                                finish_code
-                                            } else {
-                                                0u8
-                                            }
-                                        },
-                                        std.Result.Err { error } => {
-                                            match error {
-                                                engine.EngineError.EmptyWordlist { malformed } => {
-                                                    std.sys.Stdio.eprintln("bloodfuzzer: wordlist has no usable lines (skipped $malformed malformed)")
-                                                },
-                                                engine.EngineError.Io { .. } => {
-                                                    std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
-                                                },
-                                            }
-                                            if sig_code != 0u32 { sig_code.to_u8() } else { 1u8 }
-                                        },
-                                    }
                                 }
-                                result_code
-                            },
+                                tok.cancel()
+                                let sig_code: u32 = std.tasks.Task.join_ok(move watcher_task)
+                                std.sync.Channel.close_drain<std.sys.SignalWatcher>(move ch, |move w: std.sys.SignalWatcher| -> () { let _ = signal.close_quiet(move w) })
+                                match outcome {
+                                    std.Result.Ok { value } => {
+                                        let finish_code: u8 = rep.finish(value)
+                                        if sig_code != 0u32 {
+                                            sig_code.to_u8()
+                                        } else if finish_code != 0u8 {
+                                            finish_code
+                                        } else {
+                                            0u8
+                                        }
+                                    },
+                                    std.Result.Err { error } => {
+                                        match error {
+                                            engine.EngineError.EmptyWordlist { malformed } => {
+                                                std.sys.Stdio.eprintln("bloodfuzzer: wordlist has no usable lines (skipped $malformed malformed)")
+                                            },
+                                            engine.EngineError.Io { .. } => {
+                                                std.sys.Stdio.eprintln("bloodfuzzer: cannot read wordlist '$path'")
+                                            },
+                                        }
+                                        if sig_code != 0u32 { sig_code.to_u8() } else { 1u8 }
+                                    },
+                                }
+                            }
+                            result_code
                         }
                     }
                 }
