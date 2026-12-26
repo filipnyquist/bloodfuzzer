@@ -1,0 +1,96 @@
+namespace bloodfuzzer;
+
+priv fn ok_sample(length: u64, words: u64, lines: u64) -> calibrate.ProbeSample {
+    calibrate.ProbeSample {
+        input: "p",
+        sent: true,
+        succeeded: true,
+        eligible: true,
+        length,
+        words,
+        lines,
+    }
+}
+
+priv fn seed12(tail: str) -> Vec<u8> {
+    std.bytes.of_str("0123456789a${tail}")
+}
+
+test "default probes are four distinct 24-char values with expected shapes" {
+    let p: Vec<str> = calibrate.default_probes_deterministic(seed12("b"))
+    assert p.len() == 4u64
+    for i in 0..4u64 {
+        assert p[i].len() == 24u64
+    }
+    assert p[0] != p[1] && p[0] != p[2] && p[0] != p[3]
+    assert p[1] != p[2] && p[1] != p[3] && p[2] != p[3]
+    assert p[2].starts_with(".") && !p[2].ends_with("/")
+    assert p[3].ends_with("/") && !p[3].starts_with(".")
+    assert !p[0].starts_with(".") && !p[0].ends_with("/")
+    assert !p[1].starts_with(".") && !p[1].ends_with("/")
+    let q: Vec<str> = calibrate.default_probes_deterministic(seed12("b"))
+    assert q == p
+    let r: Vec<str> = calibrate.default_probes_deterministic(seed12("c"))
+    assert r != p
+}
+
+test "default_probes runs under Random.Fixed" {
+    provide { std.sys.Random.Fixed } {
+        let p: Vec<str> = calibrate.default_probes()
+        assert p.len() == 4u64
+        for i in 0..4u64 { assert p[i].len() == 24u64 }
+        assert p[0] != p[1] && p[0] != p[2] && p[0] != p[3]
+    }
+}
+
+test "identical eligible signatures calibrate size" {
+    let res = calibrate.analyze([ok_sample(100, 10, 2), ok_sample(100, 10, 2), ok_sample(100, 10, 2), ok_sample(100, 10, 2)])
+    assert res.sent == 4u64 && res.succeeded == 4u64 && res.eligible == 4u64
+    assert res.filter.matches(100u64, 1u64, 1u64)
+    assert res.filter.describe() == "size=100"
+    let msg = calibrate.describe(res)
+    assert msg.contains("size=100") && msg.contains("4/4")
+}
+
+test "stable words or lines fall back when sizes differ" {
+    let words = calibrate.analyze([ok_sample(100, 5, 1), ok_sample(101, 5, 2), ok_sample(102, 5, 3)])
+    assert words.filter.describe() == "words=5"
+    let lines = calibrate.analyze([ok_sample(100, 1, 3), ok_sample(101, 2, 3), ok_sample(102, 4, 3)])
+    assert lines.filter.describe() == "lines=3"
+}
+
+test "all different yields no filter" {
+    let res = calibrate.analyze([ok_sample(100, 1, 1), ok_sample(101, 2, 2), ok_sample(102, 3, 3)])
+    assert !res.filter.is_some()
+    assert calibrate.describe(res).contains("no stable baseline")
+}
+
+test "unique repeated signature wins over differing probes" {
+    let res = calibrate.analyze([ok_sample(100, 10, 2), ok_sample(100, 10, 2), ok_sample(200, 20, 3), ok_sample(300, 30, 4)])
+    assert res.filter.describe() == "size=100"
+    assert res.eligible == 4u64
+}
+
+test "ties fall back to a common metric or none" {
+    let res = calibrate.analyze([ok_sample(100, 10, 2), ok_sample(100, 10, 2), ok_sample(200, 10, 3), ok_sample(200, 10, 3)])
+    assert res.filter.describe() == "words=10"
+    let none = calibrate.analyze([ok_sample(100, 10, 2), ok_sample(100, 10, 2), ok_sample(200, 20, 3), ok_sample(200, 20, 3)])
+    assert !none.filter.is_some()
+}
+
+test "fewer than two eligible probes produce no filter" {
+    let inel = calibrate.ProbeSample { input: "i", sent: true, succeeded: true, eligible: false, length: 999, words: 1, lines: 1 }
+    let failed = calibrate.ProbeSample { input: "f", sent: true, succeeded: false, eligible: false, length: 0, words: 0, lines: 0 }
+    let unsent = calibrate.ProbeSample { input: "u", sent: false, succeeded: false, eligible: false, length: 0, words: 0, lines: 0 }
+    let res = calibrate.analyze([ok_sample(100, 10, 2), inel, failed, unsent])
+    assert !res.filter.is_some()
+    assert res.sent == 3u64 && res.succeeded == 2u64 && res.eligible == 1u64
+    assert calibrate.describe(res).contains("insufficient matching probes")
+}
+
+test "ineligible probes do not affect the baseline" {
+    let inel = calibrate.ProbeSample { input: "i", sent: true, succeeded: true, eligible: false, length: 999, words: 99, lines: 9 }
+    let res = calibrate.analyze([ok_sample(100, 10, 2), ok_sample(100, 10, 2), inel])
+    assert res.filter.describe() == "size=100"
+    assert res.eligible == 2u64 && res.succeeded == 3u64
+}
