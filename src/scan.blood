@@ -6,7 +6,7 @@ pub fn prepare(
     cfg: bloodfuzzer.config.Config,
     tok: std.tasks.CancelToken,
 ) -> Option<bloodfuzzer.calibrate.CalibrationResult> needs {
-    std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer, std.sys.Random,
+    std.sys.Clock, std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer, std.sys.Random,
 } {
     if !cfg.autocalibrate {
         return Option.None

@@ -130,6 +130,34 @@ priv fn is_reserved_header(name: str) -> bool {
         || std.text.eq_ignore_ascii_case(name, "Transfer-Encoding")
 }
 
+priv fn parse_regex_opt(opt: Option<str>, flag: str) -> Option<regex.Matcher> fails { ConfigError } {
+    match opt {
+        Option.None => Option.None,
+        Option.Some(text) => {
+            let compiled: regex.Matcher = try {
+                regex.Matcher.compile(text, regex.CompileOptions { budget: regex.BudgetMode.Runtime })?
+            } catch {
+                regex.Refused { why, .. } => fail ConfigError { message: "$flag: invalid regex: $why" },
+            }
+            Option.Some(compiled)
+        },
+    }
+}
+
+priv fn parse_time_opt(opt: Option<str>, flag: str) -> Option<bloodfuzzer.rules.TimeSpec> fails { ConfigError } {
+    match opt {
+        Option.None => Option.None,
+        Option.Some(text) => {
+            let spec: bloodfuzzer.rules.TimeSpec = try {
+                bloodfuzzer.rules.TimeSpec.parse(text)?
+            } catch {
+                bloodfuzzer.rules.SpecError { message } => fail ConfigError { message: "$flag: $message" },
+            }
+            Option.Some(spec)
+        },
+    }
+}
+
 /// Validates `a` and builds a `Config` or fails with the first problem.
 pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
     if a.threads == 0u64 {
@@ -184,7 +212,14 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
     let ms = parse_range_opt(a.ms, "-ms")?
     let mw = parse_range_opt(a.mw, "-mw")?
     let ml = parse_range_opt(a.ml, "-ml")?
-    let matchers: bloodfuzzer.rules.MatcherSet = bloodfuzzer.rules.MatcherSet { status: mc, size: ms, words: mw, lines: ml }
+    let matchers: bloodfuzzer.rules.MatcherSet = bloodfuzzer.rules.MatcherSet {
+        status: mc,
+        size: ms,
+        words: mw,
+        lines: ml,
+        regex: parse_regex_opt(a.mr, "-mr")?,
+        time: parse_time_opt(a.mt, "-mt")?,
+    }
     let matchers: bloodfuzzer.rules.MatcherSet = if matchers.is_empty() {
         bloodfuzzer.rules.MatcherSet.default_status()
     } else {
@@ -195,6 +230,8 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
         size: parse_range_opt(a.fs, "-fs")?,
         words: parse_range_opt(a.fw, "-fw")?,
         lines: parse_range_opt(a.fl, "-fl")?,
+        regex: parse_regex_opt(a.fr, "-fr")?,
+        time: parse_time_opt(a.ft, "-ft")?,
     }
     let output_path: Option<str> = match a.output {
         Option.Some(p) => {

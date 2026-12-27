@@ -31,17 +31,17 @@ test "matchers combine by mode and filters exclude" {
         words: Option.None,
         lines: Option.None,
     }
-    assert rules.evaluate(m, rules.FilterSet {}, rules.SetMode.Or, rules.SetMode.Or, 200, 999, 1, 1) is rules.Decision.Match
-    assert rules.evaluate(m, rules.FilterSet {}, rules.SetMode.And, rules.SetMode.Or, 200, 999, 1, 1) is rules.Decision.Filtered
+    assert rules.evaluate(m, rules.FilterSet {}, rules.SetMode.Or, rules.SetMode.Or, 200, 999, 1, 1, [], 0u64) is rules.Decision.Match
+    assert rules.evaluate(m, rules.FilterSet {}, rules.SetMode.And, rules.SetMode.Or, 200, 999, 1, 1, [], 0u64) is rules.Decision.Filtered
     let f = rules.FilterSet {
         status: Option.Some(rules.RangeSpec.parse("200")?),
         size: Option.Some(rules.RangeSpec.parse("10")?),
         words: Option.None,
         lines: Option.None,
     }
-    assert rules.evaluate(m, f, rules.SetMode.Or, rules.SetMode.Or, 200, 999, 1, 1) is rules.Decision.Filtered
-    assert rules.evaluate(m, f, rules.SetMode.Or, rules.SetMode.And, 200, 999, 1, 1) is rules.Decision.Match
-    assert rules.evaluate(m, rules.FilterSet {}, rules.SetMode.Or, rules.SetMode.Or, 403, 999, 1, 1) is rules.Decision.Filtered
+    assert rules.evaluate(m, f, rules.SetMode.Or, rules.SetMode.Or, 200, 999, 1, 1, [], 0u64) is rules.Decision.Filtered
+    assert rules.evaluate(m, f, rules.SetMode.Or, rules.SetMode.And, 200, 999, 1, 1, [], 0u64) is rules.Decision.Match
+    assert rules.evaluate(m, rules.FilterSet {}, rules.SetMode.Or, rules.SetMode.Or, 403, 999, 1, 1, [], 0u64) is rules.Decision.Filtered
 }
 
 test "baseline filter matches its metric only and describes itself" {
@@ -66,9 +66,40 @@ test "WithBaseline filters baseline signatures before user rules" {
     let f = rules.FilterSet { status: Option.Some(rules.RangeSpec.parse("403")?) }
     let base = rules.BaselineFilter { metric: Option.Some(rules.BaselineMetric.Size), value: 10u64 }
     provide { rules.Rules.WithBaseline(m, f, rules.SetMode.Or, rules.SetMode.Or, base) } {
-        assert rules.Rules.decide(200u16, 10u64, 1u64, 1u64) is rules.Decision.Filtered
-        assert rules.Rules.decide(200u16, 11u64, 1u64, 1u64) is rules.Decision.Match
-        assert rules.Rules.decide(403u16, 11u64, 1u64, 1u64) is rules.Decision.Filtered
-        assert rules.Rules.decide(404u16, 11u64, 1u64, 1u64) is rules.Decision.Filtered
+        assert rules.Rules.decide(200u16, 10u64, 1u64, 1u64, [], 0u64) is rules.Decision.Filtered
+        assert rules.Rules.decide(200u16, 11u64, 1u64, 1u64, [], 0u64) is rules.Decision.Match
+        assert rules.Rules.decide(403u16, 11u64, 1u64, 1u64, [], 0u64) is rules.Decision.Filtered
+        assert rules.Rules.decide(404u16, 11u64, 1u64, 1u64, [], 0u64) is rules.Decision.Filtered
     }
+}
+
+test "time spec parses comparisons and matches durations" {
+    assert rules.TimeSpec.parse(">100")?.matches(101u64)
+    assert !rules.TimeSpec.parse(">100")?.matches(100u64)
+    assert rules.TimeSpec.parse("<50")?.matches(49u64)
+    assert rules.TimeSpec.parse(">=50")?.matches(50u64)
+    assert rules.TimeSpec.parse("<=50")?.matches(50u64)
+    for bad: str in ["", ">", "<", ">=x", "100", "=100"] {
+        assert try { let _ = rules.TimeSpec.parse(bad)?; false } catch { rules.SpecError { .. } => true }
+    }
+}
+
+test "regex and time dimensions match and filter" {
+    let rm: regex.Matcher = regex.Matcher.compile("secret", regex.CompileOptions { budget: regex.BudgetMode.Runtime })?
+    let m_re = rules.MatcherSet { regex: Option.Some(rm.clone()) }
+    let body_hit: Vec<u8> = std.bytes.of_str("the secret body")
+    let body_miss: Vec<u8> = std.bytes.of_str("nothing here")
+    assert rules.evaluate(m_re, rules.FilterSet {}, rules.SetMode.Or, rules.SetMode.Or, 200, 15, 2, 1, body_hit.view_of(), 0u64) is rules.Decision.Match
+    assert rules.evaluate(m_re, rules.FilterSet {}, rules.SetMode.Or, rules.SetMode.Or, 200, 12, 2, 1, body_miss.view_of(), 0u64) is rules.Decision.Filtered
+    let m_time = rules.MatcherSet { time: Option.Some(rules.TimeSpec.parse(">100")?) }
+    assert rules.evaluate(m_time, rules.FilterSet {}, rules.SetMode.Or, rules.SetMode.Or, 200, 1, 1, 1, [], 150u64) is rules.Decision.Match
+    assert rules.evaluate(m_time, rules.FilterSet {}, rules.SetMode.Or, rules.SetMode.Or, 200, 1, 1, 1, [], 50u64) is rules.Decision.Filtered
+    let f_re = rules.FilterSet { regex: Option.Some(rm.clone()) }
+    assert rules.evaluate(m_time, f_re, rules.SetMode.Or, rules.SetMode.Or, 200, 1, 1, 1, body_hit.view_of(), 150u64) is rules.Decision.Filtered
+    assert rules.evaluate(m_time, f_re, rules.SetMode.Or, rules.SetMode.Or, 200, 1, 1, 1, body_miss.view_of(), 150u64) is rules.Decision.Match
+    let f_time = rules.FilterSet { time: Option.Some(rules.TimeSpec.parse("<50")?) }
+    assert rules.evaluate(m_time, f_time, rules.SetMode.Or, rules.SetMode.Or, 200, 1, 1, 1, [], 150u64) is rules.Decision.Match
+    let both = rules.MatcherSet { regex: Option.Some(rm), time: Option.Some(rules.TimeSpec.parse(">100")?) }
+    assert rules.evaluate(both, rules.FilterSet {}, rules.SetMode.And, rules.SetMode.Or, 200, 1, 1, 1, body_hit.view_of(), 150u64) is rules.Decision.Match
+    assert rules.evaluate(both, rules.FilterSet {}, rules.SetMode.And, rules.SetMode.Or, 200, 1, 1, 1, body_miss.view_of(), 150u64) is rules.Decision.Filtered
 }

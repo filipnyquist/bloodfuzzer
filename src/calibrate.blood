@@ -158,7 +158,7 @@ priv fn probe_one(
     mmode: bloodfuzzer.rules.SetMode,
     fmode: bloodfuzzer.rules.SetMode,
     cancel: std.tasks.CancelToken,
-) -> ProbeSample needs { std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer } {
+) -> ProbeSample needs { std.sys.Clock, std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer } {
     let input: str = probe.clone()
     if cancel.is_cancelled() {
         return ProbeSample { input, sent: false, succeeded: false, eligible: false, length: 0u64, words: 0u64, lines: 0u64 }
@@ -172,11 +172,13 @@ priv fn probe_one(
         return ProbeSample { input, sent: false, succeeded: false, eligible: false, length: 0u64, words: 0u64, lines: 0u64 }
     }
     let req: bloodfuzzer.http_types.Request = tpl.render(probe)
+    let timer: std.time.Timer = std.time.Timer.start()
     let sent: Result<bloodfuzzer.http_types.Response, bloodfuzzer.http_types.TransportError> = try {
         std.Result.Ok(bloodfuzzer.http_types.Transport.send(req)?)
     } catch {
         e => std.Result.Err(e),
     }
+    let duration_ns: u64 = timer.elapsed_ns()
     match sent {
         std.Result.Err { .. } => ProbeSample { input, sent: true, succeeded: false, eligible: false, length: 0u64, words: 0u64, lines: 0u64 },
         std.Result.Ok { value } => {
@@ -184,7 +186,8 @@ priv fn probe_one(
             let length: u64 = body.len()
             let words: u64 = bloodfuzzer.metrics.count_words(body)
             let lines: u64 = bloodfuzzer.metrics.count_lines(body)
-            let eligible: bool = bloodfuzzer.rules.evaluate(matchers, filters, mmode, fmode, value.status, length, words, lines) is bloodfuzzer.rules.Decision.Match
+            let duration_ms: u64 = duration_ns / 1_000_000u64
+            let eligible: bool = bloodfuzzer.rules.evaluate(matchers, filters, mmode, fmode, value.status, length, words, lines, body, duration_ms) is bloodfuzzer.rules.Decision.Match
             ProbeSample { input, sent: true, succeeded: true, eligible, length, words, lines }
         },
     }
@@ -200,7 +203,7 @@ pub fn calibrate(
     fmode: bloodfuzzer.rules.SetMode,
     max_concurrency: u64,
     cancel: std.tasks.CancelToken,
-) -> CalibrationResult needs { std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer } {
+) -> CalibrationResult needs { std.sys.Clock, std.tasks.Tasks, bloodfuzzer.http_types.Transport, bloodfuzzer.pacer.Pacer } {
     let n: u64 = probes.len()
     if n == 0u64 || cancel.is_cancelled() {
         return analyze([])

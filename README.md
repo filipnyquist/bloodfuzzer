@@ -34,8 +34,8 @@
 - **Recursion** (`-recursion`): follows discovered directories with a configurable depth and
   `default` (directory redirect) or `greedy` (every match) strategy.
 - **Real rate control** (`-rate`) and bounded concurrency (`-t`) across all workers.
-- **Matchers and filters** on status, response size, word count, and line count with ffuf range
-  syntax and `or`/`and` set operators.
+- **Matchers and filters** on status, response size, word count, line count, body regex, and
+  response duration with ffuf range/operator syntax and `or`/`and` set operators.
 - **Machine-friendly output**: pure NDJSON (`-json`), atomic JSON/CSV reports (`-o`/`-of`), and
   ffuf-compatible result keys.
 - **Graceful interrupts**: Ctrl-C/SIGTERM cancel in-flight work, flush partial results, and still
@@ -85,6 +85,12 @@ bloodfuzzer -u https://example/FUZZ -w paths.txt -b 'session=abc123' -H 'X-Scope
 
 # Hide 403 responses and everything with a 4242-byte body
 bloodfuzzer -u https://example/FUZZ -w paths.txt -fc 403 -fs 4242
+
+# Match bodies containing "admin" and durations under 500ms
+bloodfuzzer -u https://example/FUZZ -w paths.txt -mr 'admin' -mt '<500'
+
+# Hide responses mentioning "not found" or taking over 2 seconds
+bloodfuzzer -u https://example/FUZZ -w paths.txt -fr 'not found' -ft '>2000'
 
 # Write JSON and CSV reports while printing NDJSON to stdout
 bloodfuzzer -u https://example/FUZZ -w paths.txt -json -o results.json
@@ -175,8 +181,9 @@ Supported methods: `initialize`, `server/discover`, `ping`, `notifications/*`, `
 ```
 
 `fuzz` arguments: `url` and `wordlist` (required), plus `method`, `headers`, `cookie`, `data`,
-`threads`, `rate`, `timeout`, `mc/ms/mw/ml`, `fc/fs/fw/fl`, `mmode/fmode`, `autocalibrate`, `acc`,
-`recursion`, `recursion_depth`, `recursion_strategy`, and `limit` (1–1000, default 100). The tool runs synchronously and returns a JSON text payload with
+`threads`, `rate`, `timeout`, `mc/ms/mw/ml/mr/mt`, `fc/fs/fw/fl/fr/ft`, `mmode/fmode`,
+`autocalibrate`, `acc`, `recursion`, `recursion_depth`, `recursion_strategy`, and `limit` (1–1000,
+default 100). The tool runs synchronously and returns a JSON text payload with
 `schema_version: 1`, exact `stats`, the `calibration` status line, up to `limit` matched `results`
 (with `results_truncated`), and up to 20 error details (with `errors_truncated`). Config or fatal
 wordlist failures return a tool result with `isError: true`.
@@ -198,10 +205,14 @@ wordlist failures return a tool result with `isError: true`.
 | `-ms SPEC` | Match response body sizes | none |
 | `-mw SPEC` | Match word counts | none |
 | `-ml SPEC` | Match line counts | none |
+| `-mr REGEX` | Match response body by regex | none |
+| `-mt OP N` | Match response duration in ms (`>N`, `<N`, `>=N`, `<=N`) | none |
 | `-fc SPEC` | Filter status codes/ranges | none |
 | `-fs SPEC` | Filter response body sizes | none |
 | `-fw SPEC` | Filter word counts | none |
 | `-fl SPEC` | Filter line counts | none |
+| `-fr REGEX` | Filter response body by regex | none |
+| `-ft OP N` | Filter response duration in ms (`>N`, `<N`, `>=N`, `<=N`) | none |
 | `-mmode or\|and` | How matcher dimensions combine | `or` |
 | `-fmode or\|and` | How filter dimensions combine | `or` |
 | `-json` | Emit one JSON object per matched response on stdout | off |
@@ -218,7 +229,10 @@ wordlist failures return a tool result with `isError: true`.
 
 `SPEC` accepts comma-separated values and inclusive ranges, e.g. `200,300-304,401-403`. Any
 matcher flag replaces the default status matcher. Matchers combine with OR by default; filters
-combine with OR by default (a response matching a filter is hidden).
+combine with OR by default (a response matching a filter is hidden). Duration predicates measure
+total request duration in milliseconds (buffered response, not time-to-first-byte). Regexes use
+`pkg/regex`'s linear-time engine with runtime budgets; invalid regexes or duration specs fail
+during config validation.
 
 ## Request semantics
 
@@ -301,11 +315,12 @@ docs/superpowers/     design specs and implementation plans
 
 Current v1 limits: worker concurrency caps at 64 (`std.tasks` combinator limit), literal
 substitution only (no encoders), no vhost/param modes, no raw `-request` files, no proxy/auth
-helpers, no regex/time matchers, no multiple-wordlist modes, no per-host calibration (`-ach`) or
-custom strategy files. MCP is stdio-only and synchronous (no async jobs, progress notifications, or
-HTTP transport). `pkg/http` dials IPv4 only and has no skip-TLS-verify option in this version.
-Autocalibration (`-ac`/`-acc`), recursion (`-recursion`), and the MCP server are available now;
-regex/time matchers, raw request files, and multiple wordlists are the next roadmap candidates.
+helpers, no multiple-wordlist modes, no per-host calibration (`-ach`) or custom strategy files.
+MCP is stdio-only and synchronous (no async jobs, progress notifications, or HTTP transport).
+`pkg/http` dials IPv4 only and has no skip-TLS-verify option in this version. Autocalibration
+(`-ac`/`-acc`), recursion (`-recursion`), regex/time matchers/filters, and the MCP server are
+available now; raw request files, multiple wordlists, and vhost/param modes are the next roadmap
+candidates.
 
 ## Credits
 

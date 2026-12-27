@@ -53,3 +53,14 @@ test "recursion flags parse" {
     assert !d.recursion && d.recursion_depth == 0u64
     assert d.recursion_strategy is engine.RecursionStrategy.Default
 }
+
+test "regex and time flags parse" {
+    let a = cli.parse<args.Args>([
+        "-u", "http://x/FUZZ", "-w", "list",
+        "-mr", "secret", "-fr", "error", "-mt", ">100", "-ft", "<50",
+    ])?
+    assert a.mr is Option.Some(v) && v == "secret"
+    assert a.fr is Option.Some(v) && v == "error"
+    assert a.mt is Option.Some(v) && v == ">100"
+    assert a.ft is Option.Some(v) && v == "<50"
+}

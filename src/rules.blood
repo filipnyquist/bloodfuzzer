@@ -20,6 +20,60 @@ pub struct SpecError {
     pub message: str,
 }
 
+/// Comparison for a response-duration matcher/filter in milliseconds.
+@derive(std.Eq, std.Copy)
+pub enum TimeOp {
+    Gt,
+    Lt,
+    Ge,
+    Le,
+}
+
+/// A response-duration predicate: `>N`, `<N`, `>=N`, or `<=N` milliseconds.
+@derive(std.Eq, std.Copy)
+pub struct TimeSpec {
+    pub op: TimeOp,
+    pub ms: u64,
+}
+
+/// Parses a duration predicate in milliseconds.
+pub fn TimeSpec.parse(text: str) -> TimeSpec fails { SpecError } {
+    let raw: str = text.trim()
+    let op: TimeOp = if raw.starts_with(">=") {
+        TimeOp.Ge
+    } else if raw.starts_with("<=") {
+        TimeOp.Le
+    } else if raw.starts_with(">") {
+        TimeOp.Gt
+    } else if raw.starts_with("<") {
+        TimeOp.Lt
+    } else {
+        fail SpecError { message: "duration spec must start with >, <, >=, or <=: '$text'" }
+    }
+    let prefix: u64 = if raw.starts_with(">=") || raw.starts_with("<=") { 2u64 } else { 1u64 }
+    let num: str = raw[prefix..raw.len()]
+    if num.is_empty() {
+        fail SpecError { message: "missing milliseconds in '$text'" }
+    }
+    let ms: u64 = try {
+        std.num.parse_u64(num)?
+    } catch {
+        std.Malformed { .. } => fail SpecError { message: "bad milliseconds '$num'" },
+        std.Overflow { .. } => fail SpecError { message: "milliseconds too large '$num'" },
+    }
+    TimeSpec { op, ms }
+}
+
+/// Whether response duration `ms` satisfies the predicate.
+pub fn TimeSpec.matches(t: TimeSpec, ms: u64) -> bool {
+    match t.op {
+        TimeOp.Gt => ms > t.ms,
+        TimeOp.Lt => ms < t.ms,
+        TimeOp.Ge => ms >= t.ms,
+        TimeOp.Le => ms <= t.ms,
+    }
+}
+
 /// One or more inclusive u64 ranges, parsed from `a,b-c,...`.
 pub struct RangeSpec {
     priv ranges: Vec<(u64, u64)>,
@@ -91,6 +145,8 @@ pub struct MatcherSet {
     pub size: Option<RangeSpec> = Option.None,
     pub words: Option<RangeSpec> = Option.None,
     pub lines: Option<RangeSpec> = Option.None,
+    pub regex: Option<regex.Matcher> = Option.None,
+    pub time: Option<TimeSpec> = Option.None,
 }
 
 /// ffuf's default status matcher: 200-299,301,302,307,401,403,405,500.
@@ -113,6 +169,7 @@ pub fn MatcherSet.default_status() -> MatcherSet {
 /// Whether no matcher dimension is set.
 pub fn MatcherSet.is_empty(m: MatcherSet) -> bool {
     m.status is Option.None && m.size is Option.None && m.words is Option.None && m.lines is Option.None
+        && m.regex is Option.None && m.time is Option.None
 }
 
 /// Whether the status matcher accepts `status`.
@@ -129,6 +186,8 @@ pub struct FilterSet {
     pub size: Option<RangeSpec> = Option.None,
     pub words: Option<RangeSpec> = Option.None,
     pub lines: Option<RangeSpec> = Option.None,
+    pub regex: Option<regex.Matcher> = Option.None,
+    pub time: Option<TimeSpec> = Option.None,
 }
 
 priv fn filter_status_hit(f: FilterSet, status: u16) -> bool {
@@ -145,6 +204,20 @@ priv fn filter_value_hit(spec_opt: Option<RangeSpec>, v: u64) -> bool {
     }
 }
 
+priv fn regex_hit(opt: Option<regex.Matcher>, body: [u8]) -> bool {
+    match opt {
+        Option.Some { value: matcher } => regex.is_match_bytes(matcher, body),
+        Option.None => false,
+    }
+}
+
+priv fn time_hit(opt: Option<TimeSpec>, duration_ms: u64) -> bool {
+    match opt {
+        Option.Some { value: spec } => spec.matches(duration_ms),
+        Option.None => false,
+    }
+}
+
 /// Evaluates matchers and filters. Matchers without any dimension match; filters without any
 /// dimension do not exclude.
 pub fn evaluate(
@@ -156,20 +229,28 @@ pub fn evaluate(
     length: u64,
     words: u64,
     lines: u64,
+    body: [u8],
+    duration_ms: u64,
 ) -> Decision {
     let m_status: bool = m.contains_status(status)
     let m_size: bool = filter_value_hit(m.size, length)
     let m_words: bool = filter_value_hit(m.words, words)
     let m_lines: bool = filter_value_hit(m.lines, lines)
-    let matched: bool = if m.status is Option.None && m.size is Option.None && m.words is Option.None && m.lines is Option.None {
+    let m_regex: bool = regex_hit(m.regex, body)
+    let m_time: bool = time_hit(m.time, duration_ms)
+    let matched: bool = if m.status is Option.None && m.size is Option.None && m.words is Option.None && m.lines is Option.None
+        && m.regex is Option.None && m.time is Option.None
+    {
         true
     } else if mmode is SetMode.Or {
-        m_status || m_size || m_words || m_lines
+        m_status || m_size || m_words || m_lines || m_regex || m_time
     } else {
         (m.status is Option.None || m_status)
             && (m.size is Option.None || m_size)
             && (m.words is Option.None || m_words)
             && (m.lines is Option.None || m_lines)
+            && (m.regex is Option.None || m_regex)
+            && (m.time is Option.None || m_time)
     }
     if !matched {
         return Decision.Filtered
@@ -178,16 +259,21 @@ pub fn evaluate(
     let f_size: bool = filter_value_hit(f.size, length)
     let f_words: bool = filter_value_hit(f.words, words)
     let f_lines: bool = filter_value_hit(f.lines, lines)
-    let any_filter: bool = f.status is Option.Some(_) || f.size is Option.Some(_) || f.words is Option.Some(_) || f.lines is Option.Some(_)
+    let f_regex: bool = regex_hit(f.regex, body)
+    let f_time: bool = time_hit(f.time, duration_ms)
+    let any_filter: bool = f.status is Option.Some(_) || f.size is Option.Some(_) || f.words is Option.Some(_)
+        || f.lines is Option.Some(_) || f.regex is Option.Some(_) || f.time is Option.Some(_)
     let excluded: bool = if !any_filter {
         false
     } else if fmode is SetMode.Or {
-        f_status || f_size || f_words || f_lines
+        f_status || f_size || f_words || f_lines || f_regex || f_time
     } else {
         (f.status is Option.None || f_status)
             && (f.size is Option.None || f_size)
             && (f.words is Option.None || f_words)
             && (f.lines is Option.None || f_lines)
+            && (f.regex is Option.None || f_regex)
+            && (f.time is Option.None || f_time)
     }
     if excluded {
         Decision.Filtered
@@ -247,13 +333,13 @@ pub fn BaselineFilter.describe(b: BaselineFilter) -> str {
 
 /// Engine-facing rule evaluation service.
 pub shareable service Rules {
-    fn decide(status: u16, length: u64, words: u64, lines: u64) -> Decision;
+    fn decide(status: u16, length: u64, words: u64, lines: u64, body: [u8], duration_ms: u64) -> Decision;
 }
 
 /// Fixed rule set layer.
 pub layer Rules.Fixed(m: MatcherSet, f: FilterSet, mmode: SetMode, fmode: SetMode): Rules {
-    fn decide(status: u16, length: u64, words: u64, lines: u64) -> Decision {
-        evaluate(m, f, mmode, fmode, status, length, words, lines)
+    fn decide(status: u16, length: u64, words: u64, lines: u64, body: [u8], duration_ms: u64) -> Decision {
+        evaluate(m, f, mmode, fmode, status, length, words, lines, body, duration_ms)
     }
 }
 
@@ -265,11 +351,11 @@ pub layer Rules.WithBaseline(
     fmode: SetMode,
     baseline: BaselineFilter,
 ): Rules {
-    fn decide(status: u16, length: u64, words: u64, lines: u64) -> Decision {
+    fn decide(status: u16, length: u64, words: u64, lines: u64, body: [u8], duration_ms: u64) -> Decision {
         if baseline.matches(length, words, lines) {
             Decision.Filtered
         } else {
-            evaluate(m, f, mmode, fmode, status, length, words, lines)
+            evaluate(m, f, mmode, fmode, status, length, words, lines, body, duration_ms)
         }
     }
 }

@@ -30,6 +30,10 @@ pub struct Args {
     pub mw: Option<str>,
     @cli.Command(alias: "-ml", help: "Match line counts")
     pub ml: Option<str>,
+    @cli.Command(alias: "-mr", help: "Match response body by regex")
+    pub mr: Option<str>,
+    @cli.Command(alias: "-mt", help: "Match response duration in milliseconds (e.g. >100 or <50)")
+    pub mt: Option<str>,
     @cli.Command(alias: "-fc", help: "Filter status codes/ranges")
     pub fc: Option<str>,
     @cli.Command(alias: "-fs", help: "Filter response sizes")
@@ -38,6 +42,10 @@ pub struct Args {
     pub fw: Option<str>,
     @cli.Command(alias: "-fl", help: "Filter line counts")
     pub fl: Option<str>,
+    @cli.Command(alias: "-fr", help: "Filter response body by regex")
+    pub fr: Option<str>,
+    @cli.Command(alias: "-ft", help: "Filter response duration in milliseconds (e.g. >100 or <50)")
+    pub ft: Option<str>,
     @cli.Command(alias: "-mmode", default: "or", help: "Matcher set operator: or|and")
     pub mode: bloodfuzzer.rules.SetMode,
     @cli.Command(alias: "-fmode", default: "or", help: "Filter set operator: or|and")

@@ -8,7 +8,7 @@ priv const INIT_RESULT: str = r#"{"protocolVersion":"2026-07-28","capabilities":
 
 priv const DISCOVER_RESULT: str = r#"{"protocolVersion":"2026-07-28","supportedVersions":["2026-07-28","2025-11-25","2025-06-18","2025-03-26"],"capabilities":{"tools":{}},"serverInfo":{"name":"bloodfuzzer","version":"0.1.0"},"instructions":"URL-path fuzzer. Call fuzz with a target URL template containing FUZZ (or a custom keyword) and a wordlist path. Runs synchronously; results are capped by limit."}"#
 
-priv const TOOLS_JSON: str = r#"[{"name":"fuzz","description":"Run URL path discovery and return a JSON payload with stats, calibration status, matched results, and errors. Runs synchronously.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Target URL template containing the keyword (default FUZZ)"},"wordlist":{"type":"string","description":"Wordlist path, or path:KEYWORD"},"method":{"type":"string","default":"GET"},"headers":{"type":"array","items":{"type":"string"},"description":"Raw 'Name: Value' headers"},"cookie":{"type":"string"},"data":{"type":"string"},"threads":{"type":"integer","minimum":1,"maximum":64,"default":40},"rate":{"type":"integer","minimum":0,"default":0},"timeout":{"type":"integer","minimum":1,"default":10},"mc":{"type":"string"},"ms":{"type":"string"},"mw":{"type":"string"},"ml":{"type":"string"},"fc":{"type":"string"},"fs":{"type":"string"},"fw":{"type":"string"},"fl":{"type":"string"},"mmode":{"type":"string","enum":["or","and"],"default":"or"},"fmode":{"type":"string","enum":["or","and"],"default":"or"},"autocalibrate":{"type":"boolean","default":false},"acc":{"type":"array","items":{"type":"string"},"description":"Custom calibration probes (at least 2)"},"recursion":{"type":"boolean","default":false},"recursion_depth":{"type":"integer","minimum":0,"default":0},"recursion_strategy":{"type":"string","enum":["default","greedy"],"default":"default"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100,"description":"Maximum matched results returned"}},"required":["url","wordlist"]}}]"#
+priv const TOOLS_JSON: str = r#"[{"name":"fuzz","description":"Run URL path discovery and return a JSON payload with stats, calibration status, matched results, and errors. Runs synchronously.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Target URL template containing the keyword (default FUZZ)"},"wordlist":{"type":"string","description":"Wordlist path, or path:KEYWORD"},"method":{"type":"string","default":"GET"},"headers":{"type":"array","items":{"type":"string"},"description":"Raw 'Name: Value' headers"},"cookie":{"type":"string"},"data":{"type":"string"},"threads":{"type":"integer","minimum":1,"maximum":64,"default":40},"rate":{"type":"integer","minimum":0,"default":0},"timeout":{"type":"integer","minimum":1,"default":10},"mc":{"type":"string"},"ms":{"type":"string"},"mw":{"type":"string"},"ml":{"type":"string"},"mr":{"type":"string","description":"Regex matched against response body"},"mt":{"type":"string","description":"Duration predicate in ms, e.g. >100 or <50"},"fc":{"type":"string"},"fs":{"type":"string"},"fw":{"type":"string"},"fl":{"type":"string"},"fr":{"type":"string","description":"Regex filtering response body"},"ft":{"type":"string","description":"Duration filter in ms, e.g. >100 or <50"},"mmode":{"type":"string","enum":["or","and"],"default":"or"},"fmode":{"type":"string","enum":["or","and"],"default":"or"},"autocalibrate":{"type":"boolean","default":false},"acc":{"type":"array","items":{"type":"string"},"description":"Custom calibration probes (at least 2)"},"recursion":{"type":"boolean","default":false},"recursion_depth":{"type":"integer","minimum":0,"default":0},"recursion_strategy":{"type":"string","enum":["default","greedy"],"default":"default"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100,"description":"Maximum matched results returned"}},"required":["url","wordlist"]}}]"#
 
 /// Decoded arguments for the MCP `fuzz` tool.
 @derive(std.Json)
@@ -26,10 +26,14 @@ pub struct FuzzArgs {
     pub ms: str = ""
     pub mw: str = ""
     pub ml: str = ""
+    pub mr: str = ""
+    pub mt: str = ""
     pub fc: str = ""
     pub fs: str = ""
     pub fw: str = ""
     pub fl: str = ""
+    pub fr: str = ""
+    pub ft: str = ""
     pub mmode: str = "or"
     pub fmode: str = "or"
     pub autocalibrate: bool = false
@@ -138,10 +142,14 @@ priv fn run_fuzz_tool(a: FuzzArgs) -> (str, bool) needs {
         ms: opt_text(a.ms),
         mw: opt_text(a.mw),
         ml: opt_text(a.ml),
+        mr: opt_text(a.mr),
+        mt: opt_text(a.mt),
         fc: opt_text(a.fc),
         fs: opt_text(a.fs),
         fw: opt_text(a.fw),
         fl: opt_text(a.fl),
+        fr: opt_text(a.fr),
+        ft: opt_text(a.ft),
         mode: mmode,
         fmode,
         json: false,

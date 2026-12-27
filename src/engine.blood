@@ -137,7 +137,8 @@ priv fn run_one(
             let length: u64 = body.len()
             let words: u64 = bloodfuzzer.metrics.count_words(body)
             let lines: u64 = bloodfuzzer.metrics.count_lines(body)
-            let decision: bloodfuzzer.rules.Decision = bloodfuzzer.rules.Rules.decide(value.status, length, words, lines)
+            let duration_ms: u64 = duration_ns / 1_000_000u64
+            let decision: bloodfuzzer.rules.Decision = bloodfuzzer.rules.Rules.decide(value.status, length, words, lines, body, duration_ms)
             if decision is bloodfuzzer.rules.Decision.Filtered {
                 return Outcome.Filtered
             }

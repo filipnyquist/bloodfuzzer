@@ -124,3 +124,17 @@ test "recursion config validates trailing keyword and strategy" {
     assert cfg_is_error(["-u", "http://x/FUZZ/FUZZ", "-w", "list", "-recursion"])
     assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-recursion", "-recursion-strategy", "nope"])
 }
+
+test "regex and time matchers and filters parse and validate" {
+    let c = cfg_of([
+        "-u", "http://x/FUZZ", "-w", "list",
+        "-mr", "secret", "-mt", ">100", "-fr", "error", "-ft", "<50",
+    ])?
+    assert c.matchers.status is Option.None
+    assert c.matchers.regex is Option.Some(_) && c.matchers.time is Option.Some(_)
+    assert c.filters.regex is Option.Some(_) && c.filters.time is Option.Some(_)
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-mr", "("])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-fr", "["])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-mt", "100"])
+    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-ft", ">x"])
+}
