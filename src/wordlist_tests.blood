@@ -13,7 +13,7 @@ test "splits CRLF, skips empty lines, keeps unterminated last line, batches at b
         let path = write_text_file(std.r#test.TempDir.path(dir), "list.txt", "a\r\n\r\nb\nc")?
         let all: Vec<str> = []
         let batches: Vec<u64> = []
-        let stats = wordlist.for_each_batch(path, 2u64, |batch: Vec<str>| -> bool {
+        let stats = wordlist.for_each_batch(path, 2u64, wordlist.WordlistOptions {}, |batch: Vec<str>| -> bool {
             batches.push(batch.len())
             for line in batch { all.push(line.clone()) }
             true
@@ -31,7 +31,7 @@ test "line longer than the read buffer is not split" {
         let content: str = "${std.text.repeat("x", 100_000u64)}\nshort\n"
         let path = write_text_file(std.r#test.TempDir.path(dir), "long.txt", content)?
         let got: Vec<str> = []
-        let stats = wordlist.for_each_batch(path, 10u64, |batch: Vec<str>| -> bool {
+        let stats = wordlist.for_each_batch(path, 10u64, wordlist.WordlistOptions {}, |batch: Vec<str>| -> bool {
             for line in batch { got.push(line.clone()) }
             true
         })?
@@ -53,7 +53,7 @@ test "malformed UTF-8 line is skipped and counted" {
         b.push_str("\nlast\n")
         std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move b))?
         let got: Vec<str> = []
-        let stats = wordlist.for_each_batch(path, 2u64, |batch: Vec<str>| -> bool {
+        let stats = wordlist.for_each_batch(path, 2u64, wordlist.WordlistOptions {}, |batch: Vec<str>| -> bool {
             for line in batch { got.push(line.clone()) }
             true
         })?
@@ -68,7 +68,7 @@ test "callback false stops reading" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = write_text_file(std.r#test.TempDir.path(dir), "five.txt", "1\n2\n3\n4\n5\n")?
         let got: Vec<str> = []
-        let stats = wordlist.for_each_batch(path, 2u64, |batch: Vec<str>| -> bool {
+        let stats = wordlist.for_each_batch(path, 2u64, wordlist.WordlistOptions {}, |batch: Vec<str>| -> bool {
             for line in batch { got.push(line.clone()) }
             false
         })?
@@ -80,10 +80,68 @@ test "callback false stops reading" {
 test "missing file fails IoError" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         assert try {
-            let _ = wordlist.for_each_batch("/definitely/missing/list", 2u64, |_b: Vec<str>| -> bool { true })?;
+            let _ = wordlist.for_each_batch("/definitely/missing/list", 2u64, wordlist.WordlistOptions {}, |_b: Vec<str>| -> bool { true })?;
             false
         } catch {
             std.sys.IoError { .. } => true,
         }
+    }
+}
+
+test "extensions append bare word plus each extension" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-wlx1")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = write_text_file(std.r#test.TempDir.path(dir), "ext.txt", "admin\n")?
+        let got: Vec<str> = []
+        let opts = wordlist.WordlistOptions {
+            extensions: [".php", ".bak"],
+            append_extensions: true,
+            dirsearch_compat: false,
+            ignore_comments: false,
+        }
+        let stats = wordlist.for_each_batch(path, 10u64, opts, |batch: Vec<str>| -> bool {
+            for line in batch { got.push(line.clone()) }
+            true
+        })?
+        assert stats.lines == 1u64
+        assert got == ["admin", "admin.php", "admin.bak"]
+    }
+}
+
+test "dirsearch compat replaces %EXT% case-insensitively and leaves other lines" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-wlx2")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = write_text_file(std.r#test.TempDir.path(dir), "ds.txt", "index%ext%\nkeep\n")?
+        let got: Vec<str> = []
+        let opts = wordlist.WordlistOptions {
+            extensions: [".php", ".html"],
+            append_extensions: true,
+            dirsearch_compat: true,
+            ignore_comments: false,
+        }
+        let stats = wordlist.for_each_batch(path, 10u64, opts, |batch: Vec<str>| -> bool {
+            for line in batch { got.push(line.clone()) }
+            true
+        })?
+        assert stats.lines == 2u64
+        assert got == ["index.php", "index.html", "keep"]
+    }
+}
+
+test "ignore comments drops full-line and inline comments" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-wlx3")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = write_text_file(std.r#test.TempDir.path(dir), "cmt.txt", "# full\nadmin # inline\n#x\nreal\n")?
+        let got: Vec<str> = []
+        let opts = wordlist.WordlistOptions { ignore_comments: true }
+        let stats = wordlist.for_each_batch(path, 10u64, opts, |batch: Vec<str>| -> bool {
+            for line in batch { got.push(line.clone()) }
+            true
+        })?
+        assert stats.lines == 2u64
+        assert got == ["admin", "real"]
     }
 }

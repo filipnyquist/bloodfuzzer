@@ -37,6 +37,9 @@ pub struct Config {
     pub recursion: bool = false,
     pub recursion_depth: u64 = 0u64,
     pub recursion_strategy: bloodfuzzer.engine.RecursionStrategy = bloodfuzzer.engine.RecursionStrategy.Default,
+    pub extensions: Vec<str> = [],
+    pub dirsearch_compat: bool = false,
+    pub ignore_comments: bool = false,
 }
 
 priv fn split_wordlist(raw: str) -> (str, str) fails { ConfigError } {
@@ -318,6 +321,19 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config needs { std.sys.Fs } fails 
         }
         calibration_probes.push(a.acc[i].clone())
     }
+    let extensions: Vec<str> = []
+    if a.extensions is Option.Some { value: raw_ext } {
+        for part in raw_ext.split(",") {
+            let tok: str = part.trim()
+            if tok.is_empty() {
+                fail ConfigError { message: "empty extension in -e" }
+            }
+            if tok.contains("\r") || tok.contains("\n") {
+                fail ConfigError { message: "invalid extension '$tok'" }
+            }
+            extensions.push(if tok.starts_with(".") { tok.clone() } else { ".${tok}" })
+        }
+    }
     Config {
         url_template,
         wordlist_path,
@@ -341,5 +357,8 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config needs { std.sys.Fs } fails 
         recursion: a.recursion,
         recursion_depth: a.recursion_depth,
         recursion_strategy: a.recursion_strategy,
+        extensions,
+        dirsearch_compat: a.dirsearch_compat,
+        ignore_comments: a.ignore_comments,
     }
 }

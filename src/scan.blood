@@ -65,6 +65,10 @@ pub fn fuzz(
         threads: cfg.threads,
         batch_size: bloodfuzzer.engine.batch_size_for(cfg.threads),
         recursion,
+        extensions: cfg.extensions.clone(),
+        append_extensions: cfg.keyword == "FUZZ",
+        dirsearch_compat: cfg.dirsearch_compat,
+        ignore_comments: cfg.ignore_comments,
     }
     provide {
         bloodfuzzer.rules.Rules.WithBaseline(

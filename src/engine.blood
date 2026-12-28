@@ -72,11 +72,14 @@ pub struct Recursion {
 }
 
 /// Runtime knobs for the engine.
-@derive(Copy)
 pub struct EngineConfig {
     pub threads: u64,
     pub batch_size: u64,
     pub recursion: Option<Recursion> = Option.None,
+    pub extensions: Vec<str> = [],
+    pub append_extensions: bool = false,
+    pub dirsearch_compat: bool = false,
+    pub ignore_comments: bool = false,
 }
 
 /// Batch size clamp: max(64, threads * 4), capped at 4096.
@@ -267,6 +270,12 @@ pub fn run(
         let _ = visited.insert(initial_prefix.clone())
     }
     pending.push(QueuedBase { prefix: initial_prefix, depth: 0u64 })
+    let wl_opts: bloodfuzzer.wordlist.WordlistOptions = bloodfuzzer.wordlist.WordlistOptions {
+        extensions: cfg.extensions.clone(),
+        append_extensions: cfg.append_extensions,
+        dirsearch_compat: cfg.dirsearch_compat,
+        ignore_comments: cfg.ignore_comments,
+    }
     let queue_next: u64 = 0u64
     while queue_next < pending.len() && !stop && !cancel.is_cancelled() {
         let prefix: str = pending[queue_next].prefix.clone()
@@ -274,7 +283,7 @@ pub fn run(
         queue_next += 1u64
         let base_tpl: bloodfuzzer.template.RequestTemplate = base_template(tpl, use_prefix, prefix, keyword)
         let wstats: bloodfuzzer.wordlist.WordlistStats = try {
-            bloodfuzzer.wordlist.for_each_batch(path, cfg.batch_size, |batch: Vec<str>| -> bool {
+            bloodfuzzer.wordlist.for_each_batch(path, cfg.batch_size, wl_opts, |batch: Vec<str>| -> bool {
                 if stop || cancel.is_cancelled() {
                     stop = true
                     return false

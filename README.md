@@ -76,6 +76,13 @@ bloodfuzzer -u https://target/FUZZ -w wordlist.txt -ac -rate 40
 changes the keyword (for example `-w paths.txt:WORD`). Empty wordlist lines are skipped; malformed
 UTF-8 lines are skipped with a stderr warning. An empty or all-malformed wordlist fails clearly.
 
+Wordlist expansion flags:
+- `-e .php,.bak` — for the default `FUZZ` keyword, try each word bare and with each extension
+  appended (`admin`, `admin.php`, `admin.bak`). Extensions without a leading dot are normalized.
+- `-D` — DirSearch compatibility: replace `%EXT%` (case-insensitive) with each `-e` extension on
+  lines that contain it; lines without the placeholder are used as-is.
+- `-ic` — ignore comment lines starting with `#` and strip inline ` # ...` comments.
+
 ### Recipes
 
 ```sh
@@ -211,7 +218,7 @@ Supported methods: `initialize`, `server/discover`, `ping`, `notifications/*`, `
 ```
 
 `fuzz` arguments: `url` and `wordlist` (required), plus `method`, `headers`, `cookie`, `data`,
-`request`/`request_proto`, `threads`, `rate`, `timeout`, `mc/ms/mw/ml/mr/mt`, `fc/fs/fw/fl/fr/ft`, `mmode/fmode`,
+`request`/`request_proto`, `extensions`, `dirsearch_compat`, `ignore_comments`, `threads`, `rate`, `timeout`, `mc/ms/mw/ml/mr/mt`, `fc/fs/fw/fl/fr/ft`, `mmode/fmode`,
 `autocalibrate`, `acc`, `recursion`, `recursion_depth`, `recursion_strategy`, and `limit` (1–1000,
 default 100). The tool runs synchronously and returns a JSON text payload with
 `schema_version: 1`, exact `stats`, the `calibration` status line, up to `limit` matched `results`
@@ -224,6 +231,9 @@ wordlist failures return a tool result with `isError: true`.
 |---|---|---|
 | `-u URL` | Target URL template containing the keyword | required |
 | `-w FILE[:KEYWORD]` | Wordlist path and optional keyword | required |
+| `-e EXTENSIONS` | Comma-separated extensions appended to `FUZZ` (bare word is also tried) | none |
+| `-D` | DirSearch compatibility: replace `%EXT%` with each `-e` extension | off |
+| `-ic` | Ignore wordlist `#` comment lines and inline ` #` comments | off |
 | `-request FILE` | Raw HTTP request file; mutually exclusive with `-u` | none |
 | `-request-proto http\|https` | Protocol for `-request` origin-form targets | `https` |
 | `-X METHOD` | HTTP method (`GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `PATCH`, `OPTIONS`, `CONNECT`, `TRACE`, `QUERY`) | `GET` |
@@ -336,7 +346,7 @@ src/calibrate.blood   autocalibration probes and analysis
 src/mcp.blood         MCP stdio JSON-RPC server and fuzz tool
 src/rules.blood       matchers, filters, baseline filter service
 src/transport.blood   pkg/http client transport layer
-src/wordlist.blood    streaming wordlist batches
+src/wordlist.blood    streaming wordlist batches, extensions, DirSearch, comments
 src/output.blood      human/NDJSON/JSON/CSV output and reporter
 src/signal.blood      SIGINT/SIGTERM watcher
 assets/               logo and terminal screenshot

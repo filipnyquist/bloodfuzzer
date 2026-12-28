@@ -8,6 +8,12 @@ pub struct Args {
     pub url: str,
     @cli.Command(short: "w", help: "Wordlist FILE or FILE:KEYWORD")
     pub wordlist: str,
+    @cli.Command(short: "e", help: "Comma-separated extensions appended to FUZZ (also tests the bare word)")
+    pub extensions: Option<str>,
+    @cli.Command(short: "D", help: "DirSearch compatibility: replace %EXT% with each extension")
+    pub dirsearch_compat: bool,
+    @cli.Command(alias: "-ic", help: "Ignore wordlist comments (# lines and inline ' #')")
+    pub ignore_comments: bool,
     @cli.Command(alias: "-request", help: "Raw HTTP request file")
     pub request: Option<str>,
     @cli.Command(alias: "-request-proto", default: "https", help: "Protocol for -request: http|https")
