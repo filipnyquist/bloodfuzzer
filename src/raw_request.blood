@@ -1,0 +1,122 @@
+/// Parses a raw HTTP/1.x request file into a method, URL, headers, and body template.
+namespace bloodfuzzer.raw_request;
+
+/// Protocol to prepend to the Host + target from a raw request file.
+@derive(std.Eq, std.Copy, cli.Value)
+pub enum RequestProto {
+    @cli.Value(name: "http", case_insensitive: true)
+    Http,
+    @cli.Value(name: "https", case_insensitive: true)
+    Https,
+}
+
+/// Scheme spelling for `p`.
+pub fn RequestProto.scheme(p: RequestProto) -> str {
+    match p {
+        RequestProto.Http => "http",
+        RequestProto.Https => "https",
+    }
+}
+
+/// Parsed raw request fields.
+pub struct ParsedRequest {
+    pub method: str,
+    pub url: str,
+    pub headers: Vec<(str, str)>,
+    pub body: str,
+}
+
+/// Malformed raw request file.
+pub struct ParseError {
+    pub message: str,
+}
+
+priv fn line_at(text: str, from: u64, to: u64) -> str fails { ParseError } {
+    let owned: str = try {
+        std.text.from_utf8_slice(text[from..to])?
+    } catch {
+        std.Malformed { .. } => fail ParseError { message: "raw request is not valid UTF-8" },
+    }
+    if owned.ends_with("\r") {
+        owned[0u64..owned.len() - 1u64].clone()
+    } else {
+        owned
+    }
+}
+
+/// Parses a raw HTTP request (`METHOD TARGET HTTP/1.x`, headers, blank line, body).
+/// `Host` builds the URL and is omitted from headers; `Content-Length`/`Transfer-Encoding`
+/// are omitted because the client computes framing from the body.
+pub fn parse(text: str, proto: RequestProto) -> ParsedRequest fails { ParseError } {
+    let n: u64 = text.len()
+    let first_end: u64 = std.bytes.find_byte(text, 0u64, n, '\n')
+    let first_to: u64 = if first_end < n { first_end } else { n }
+    let first: str = line_at(text, 0u64, first_to)?
+    if first.is_empty() {
+        fail ParseError { message: "empty raw request" }
+    }
+    let sp1: u64 = std.bytes.find_byte(first, 0u64, first.len(), ' ')
+    if sp1 == 0u64 || sp1 >= first.len() {
+        fail ParseError { message: "bad request line: '$first'" }
+    }
+    let rest_start: u64 = sp1 + 1u64
+    let sp2_rel: u64 = std.bytes.find_byte(first, rest_start, first.len(), ' ')
+    if sp2_rel >= first.len() {
+        fail ParseError { message: "bad request line: '$first'" }
+    }
+    let method_raw: str = first[0u64..sp1]
+    let target: str = first[rest_start..sp2_rel]
+    let version: str = first[sp2_rel + 1u64..first.len()]
+    let method: str = match bloodfuzzer.http_types.method_from_str(method_raw) {
+        Option.Some { value } => value,
+        Option.None => fail ParseError { message: "unsupported method '$method_raw'" },
+    }
+    if !version.starts_with("HTTP/") {
+        fail ParseError { message: "bad HTTP version '$version'" }
+    }
+    let at: u64 = if first_end < n { first_end + 1u64 } else { n }
+    let headers: Vec<(str, str)> = []
+    let host: str = ""
+    let body: str = ""
+    while at < n {
+        let end: u64 = std.bytes.find_byte(text, at, n, '\n')
+        let line_to: u64 = if end < n { end } else { n }
+        let line: str = line_at(text, at, line_to)?
+        let next: u64 = if end < n { end + 1u64 } else { n }
+        if line.is_empty() {
+            if next < n {
+                body = text[next..n].clone()
+            }
+            at = n
+            break
+        }
+        let (name, value): (str, str) = try {
+            bloodfuzzer.template.parse_header(line)?
+        } catch {
+            bloodfuzzer.template.HeaderError { message } => fail ParseError { message },
+        }
+        if !http.is_valid_header(name, value) {
+            fail ParseError { message: "invalid header '$line'" }
+        }
+        if std.text.eq_ignore_ascii_case(name, "Host") {
+            host = value.clone()
+        } else if std.text.eq_ignore_ascii_case(name, "Content-Length") || std.text.eq_ignore_ascii_case(name, "Transfer-Encoding") {
+            ()
+        } else {
+            headers.push((name, value))
+        }
+        at = next
+    }
+    if host.is_empty() {
+        fail ParseError { message: "raw request needs a Host header" }
+    }
+    let url: str = if target.starts_with("http://") || target.starts_with("https://") {
+        target.clone()
+    } else {
+        if !target.starts_with("/") {
+            fail ParseError { message: "request target must start with '/' or an absolute URL: '$target'" }
+        }
+        "${proto.scheme()}://${host}${target}"
+    }
+    ParsedRequest { method, url, headers, body }
+}

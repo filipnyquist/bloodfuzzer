@@ -22,6 +22,7 @@ test "mcp dispatch handles protocol methods and errors" {
         assert tools.body.contains("\"name\":\"fuzz\"")
         assert tools.body.contains("\"url\"") && tools.body.contains("\"wordlist\"") && tools.body.contains("\"limit\"")
         assert tools.body.contains("\"recursion\"") && tools.body.contains("\"recursion_strategy\"")
+        assert tools.body.contains("\"request\"") && tools.body.contains("\"request_proto\"")
 
         let unknown = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nope\"}")
         assert unknown.body.contains("-32601")
@@ -37,7 +38,7 @@ test "mcp dispatch handles protocol methods and errors" {
 
         let cfg_err = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"fuzz\",\"arguments\":{\"wordlist\":\"words.txt\"}}}")
         assert cfg_err.body.contains("\"isError\":true")
-        assert cfg_err.body.contains("URL must start")
+        assert cfg_err.body.contains("provide -u URL or -request FILE")
 
         let rec_err = mcp.dispatch("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"fuzz\",\"arguments\":{\"url\":\"http://x/FUZZ?x=1\",\"wordlist\":\"w\",\"recursion\":true}}}")
         assert rec_err.body.contains("\"isError\":true")

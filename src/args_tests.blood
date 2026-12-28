@@ -64,3 +64,12 @@ test "regex and time flags parse" {
     assert a.mt is Option.Some(v) && v == ">100"
     assert a.ft is Option.Some(v) && v == "<50"
 }
+
+test "raw request flags parse without -u" {
+    let a = cli.parse<args.Args>(["-w", "list", "-request", "req.txt", "-request-proto", "http"])?
+    assert a.url == ""
+    assert a.request is Option.Some(v) && v == "req.txt"
+    assert a.request_proto is raw_request.RequestProto.Http
+    let d = cli.parse<args.Args>(["-w", "list"])?
+    assert d.request is Option.None && d.request_proto is raw_request.RequestProto.Https
+}

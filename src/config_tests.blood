@@ -1,11 +1,11 @@
 namespace bloodfuzzer;
 
-priv fn cfg_of(argv: Vec<str>) -> config.Config fails { config.ConfigError } {
+priv fn cfg_of(argv: Vec<str>) -> config.Config needs { std.sys.Fs } fails { config.ConfigError } {
     let a = cli.parse<args.Args>(argv) ?? fail config.ConfigError { message: "cli parse failed" }
     config.from_args(a)?
 }
 
-priv fn cfg_is_error(argv: Vec<str>) -> bool {
+priv fn cfg_is_error(argv: Vec<str>) -> bool needs { std.sys.Fs } {
     try {
         let _ = cfg_of(argv)?
         false
@@ -15,126 +15,199 @@ priv fn cfg_is_error(argv: Vec<str>) -> bool {
 }
 
 test "config defaults and default matcher" {
-    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list"])?
-    assert c.url_template == "http://x/FUZZ"
-    assert c.wordlist_path == "list" && c.keyword == "FUZZ"
-    assert c.method == "GET" && c.threads == 40u64 && c.rate == 0u64 && c.timeout_ms == 10_000u64
-    assert c.matchers.contains_status(200u16) && !c.matchers.contains_status(404u16)
-    assert c.filters.status is Option.None
-    assert !c.json && !c.silent
-    assert c.output_path is Option.None && c.output_format is config.OutputFormat.Json
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list"])?
+        assert c.url_template == "http://x/FUZZ"
+        assert c.wordlist_path == "list" && c.keyword == "FUZZ"
+        assert c.method == "GET" && c.threads == 40u64 && c.rate == 0u64 && c.timeout_ms == 10_000u64
+        assert c.matchers.contains_status(200u16) && !c.matchers.contains_status(404u16)
+        assert c.filters.status is Option.None
+        assert !c.json && !c.silent
+        assert c.output_path is Option.None && c.output_format is config.OutputFormat.Json
+    }
 }
 
 test "any matcher flag replaces the default status matcher" {
-    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-ms", "10-20"])?
-    assert c.matchers.status is Option.None
-    assert c.matchers.size is Option.Some(_)
-    assert c.matchers.is_empty() == false
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-ms", "10-20"])?
+        assert c.matchers.status is Option.None
+        assert c.matchers.size is Option.Some(_)
+        assert c.matchers.is_empty() == false
+    }
 }
 
 test "filters, modes, headers, cookie, and body parse" {
-    let c = cfg_of([
-        "-u", "http://x/FUZZ", "-w", "list", "-H", "A: 1", "-H", "B: two:three",
-        "-b", "s=1", "-d", "v=FUZZ", "-X", "post", "-fs", "404", "-fl", "1-3",
-        "-mmode", "and", "-fmode", "and",
-    ])?
-    assert c.method == "POST"
-    assert c.headers.len() == 3u64
-    assert c.headers[0].0 == "A" && c.headers[0].1 == "1"
-    assert c.headers[1].0 == "B" && c.headers[1].1 == "two:three"
-    assert c.headers[2].0 == "Cookie" && c.headers[2].1 == "s=1"
-    assert c.body_template == "v=FUZZ"
-    assert c.filters.size is Option.Some(_) && c.filters.lines is Option.Some(_)
-    assert c.mmode == rules.SetMode.And && c.fmode == rules.SetMode.And
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let c = cfg_of([
+            "-u", "http://x/FUZZ", "-w", "list", "-H", "A: 1", "-H", "B: two:three",
+            "-b", "s=1", "-d", "v=FUZZ", "-X", "post", "-fs", "404", "-fl", "1-3",
+            "-mmode", "and", "-fmode", "and",
+        ])?
+        assert c.method == "POST"
+        assert c.headers.len() == 3u64
+        assert c.headers[0].0 == "A" && c.headers[0].1 == "1"
+        assert c.headers[1].0 == "B" && c.headers[1].1 == "two:three"
+        assert c.headers[2].0 == "Cookie" && c.headers[2].1 == "s=1"
+        assert c.body_template == "v=FUZZ"
+        assert c.filters.size is Option.Some(_) && c.filters.lines is Option.Some(_)
+        assert c.mmode == rules.SetMode.And && c.fmode == rules.SetMode.And
+    }
 }
 
 test "wordlist path and custom keyword split at the last colon" {
-    let c1 = cfg_of(["-u", "http://x/WORD", "-w", "list:WORD"])?
-    assert c1.wordlist_path == "list" && c1.keyword == "WORD"
-    let c2 = cfg_of(["-u", "http://x/FUZZ?a=1", "-w", "lists/common.txt"])?
-    assert c2.wordlist_path == "lists/common.txt" && c2.keyword == "FUZZ"
-    let c3 = cfg_of(["-u", "http://x/WORD", "-w", "dir/a:b.txt:WORD"])?
-    assert c3.wordlist_path == "dir/a:b.txt" && c3.keyword == "WORD"
-    assert cfg_is_error(["-u", "http://x/WORD", "-w", "list:"])
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let c1 = cfg_of(["-u", "http://x/WORD", "-w", "list:WORD"])?
+        assert c1.wordlist_path == "list" && c1.keyword == "WORD"
+        let c2 = cfg_of(["-u", "http://x/FUZZ?a=1", "-w", "lists/common.txt"])?
+        assert c2.wordlist_path == "lists/common.txt" && c2.keyword == "FUZZ"
+        let c3 = cfg_of(["-u", "http://x/WORD", "-w", "dir/a:b.txt:WORD"])?
+        assert c3.wordlist_path == "dir/a:b.txt" && c3.keyword == "WORD"
+        assert cfg_is_error(["-u", "http://x/WORD", "-w", "list:"])
+    }
 }
 
 test "output format requires output path and parses csv" {
-    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-o", "out.csv", "-of", "csv"])?
-    assert c.output_path is Option.Some(_) && c.output_format is config.OutputFormat.Csv
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-of", "csv"])
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-o", "out.csv", "-of", "csv"])?
+        assert c.output_path is Option.Some(_) && c.output_format is config.OutputFormat.Csv
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-of", "csv"])
+    }
 }
 
 test "invalid values produce config errors" {
-    assert cfg_is_error(["-u", "http://x/none", "-w", "list"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-t", "0"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-timeout", "0"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-X", "BREW"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-mc", "abc"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-fs", "9-2"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "NoColon"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Bad Name: x"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-b", "a\rb"])
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert cfg_is_error(["-u", "http://x/none", "-w", "list"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-t", "0"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-timeout", "0"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-X", "BREW"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-mc", "abc"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-fs", "9-2"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "NoColon"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Bad Name: x"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-b", "a\rb"])
+    }
 }
 
 test "URL must use http or https with a host" {
-    assert cfg_is_error(["-u", "example.com/FUZZ", "-w", "list"])
-    assert cfg_is_error(["-u", "ftp://x/FUZZ", "-w", "list"])
-    assert cfg_is_error(["-u", "http:///FUZZ", "-w", "list"])
-    assert cfg_is_error(["-u", "http://user@/FUZZ", "-w", "list"])
-    let c = cfg_of(["-u", "HTTPS://Example.COM/FUZZ", "-w", "list"])?
-    assert c.url_template == "HTTPS://Example.COM/FUZZ"
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert cfg_is_error(["-u", "example.com/FUZZ", "-w", "list"])
+        assert cfg_is_error(["-u", "ftp://x/FUZZ", "-w", "list"])
+        assert cfg_is_error(["-u", "http:///FUZZ", "-w", "list"])
+        assert cfg_is_error(["-u", "http://user@/FUZZ", "-w", "list"])
+        let c = cfg_of(["-u", "HTTPS://Example.COM/FUZZ", "-w", "list"])?
+        assert c.url_template == "HTTPS://Example.COM/FUZZ"
+    }
 }
 
 test "reserved framing headers and bodyless Expect are config errors" {
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Host: other"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "host: other"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Content-Length: 5"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Transfer-Encoding: chunked"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Expect: 100-continue"])
-    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-H", "Expect: 100-continue", "-d", "a=1"])?
-    assert c.headers.len() == 1u64
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Host: other"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "host: other"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Content-Length: 5"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Transfer-Encoding: chunked"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-H", "Expect: 100-continue"])
+        let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-H", "Expect: 100-continue", "-d", "a=1"])?
+        assert c.headers.len() == 1u64
+    }
 }
 
 test "autocalibration flags and custom probes" {
-    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-ac"])?
-    assert c.autocalibrate && c.calibration_probes.len() == 0u64
-    let c2 = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-acc", "missing1", "-acc", "missing2"])?
-    assert c2.autocalibrate && c2.calibration_probes.len() == 2u64
-    assert c2.calibration_probes[0] == "missing1" && c2.calibration_probes[1] == "missing2"
-    let c3 = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-ac", "-acc", "a", "-acc", "b"])?
-    assert c3.autocalibrate && c3.calibration_probes.len() == 2u64
-    let plain = cfg_of(["-u", "http://x/FUZZ", "-w", "list"])?
-    assert !plain.autocalibrate && plain.calibration_probes.len() == 0u64
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", "one"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", ""])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", "a", "-acc", ""])
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-ac"])?
+        assert c.autocalibrate && c.calibration_probes.len() == 0u64
+        let c2 = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-acc", "missing1", "-acc", "missing2"])?
+        assert c2.autocalibrate && c2.calibration_probes.len() == 2u64
+        assert c2.calibration_probes[0] == "missing1" && c2.calibration_probes[1] == "missing2"
+        let c3 = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-ac", "-acc", "a", "-acc", "b"])?
+        assert c3.autocalibrate && c3.calibration_probes.len() == 2u64
+        let plain = cfg_of(["-u", "http://x/FUZZ", "-w", "list"])?
+        assert !plain.autocalibrate && plain.calibration_probes.len() == 0u64
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", "one"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", ""])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-acc", "a", "-acc", ""])
+    }
 }
 
 test "recursion config validates trailing keyword and strategy" {
-    let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-recursion"])?
-    assert c.recursion && c.recursion_depth == 0u64
-    assert c.recursion_strategy is engine.RecursionStrategy.Default
-    let g = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-recursion", "-recursion-depth", "2", "-recursion-strategy", "greedy"])?
-    assert g.recursion && g.recursion_depth == 2u64
-    assert g.recursion_strategy is engine.RecursionStrategy.Greedy
-    let ck = cfg_of(["-u", "http://x/WORD", "-w", "list:WORD", "-recursion"])?
-    assert ck.recursion && ck.keyword == "WORD"
-    assert cfg_is_error(["-u", "http://x/FUZZ?x=1", "-w", "list", "-recursion"])
-    assert cfg_is_error(["-u", "http://x/FUZZ/extra", "-w", "list", "-recursion"])
-    assert cfg_is_error(["-u", "http://x/FUZZ/FUZZ", "-w", "list", "-recursion"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-recursion", "-recursion-strategy", "nope"])
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let c = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-recursion"])?
+        assert c.recursion && c.recursion_depth == 0u64
+        assert c.recursion_strategy is engine.RecursionStrategy.Default
+        let g = cfg_of(["-u", "http://x/FUZZ", "-w", "list", "-recursion", "-recursion-depth", "2", "-recursion-strategy", "greedy"])?
+        assert g.recursion && g.recursion_depth == 2u64
+        assert g.recursion_strategy is engine.RecursionStrategy.Greedy
+        let ck = cfg_of(["-u", "http://x/WORD", "-w", "list:WORD", "-recursion"])?
+        assert ck.recursion && ck.keyword == "WORD"
+        assert cfg_is_error(["-u", "http://x/FUZZ?x=1", "-w", "list", "-recursion"])
+        assert cfg_is_error(["-u", "http://x/FUZZ/extra", "-w", "list", "-recursion"])
+        assert cfg_is_error(["-u", "http://x/FUZZ/FUZZ", "-w", "list", "-recursion"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-recursion", "-recursion-strategy", "nope"])
+    }
 }
 
 test "regex and time matchers and filters parse and validate" {
-    let c = cfg_of([
-        "-u", "http://x/FUZZ", "-w", "list",
-        "-mr", "secret", "-mt", ">100", "-fr", "error", "-ft", "<50",
-    ])?
-    assert c.matchers.status is Option.None
-    assert c.matchers.regex is Option.Some(_) && c.matchers.time is Option.Some(_)
-    assert c.filters.regex is Option.Some(_) && c.filters.time is Option.Some(_)
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-mr", "("])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-fr", "["])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-mt", "100"])
-    assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-ft", ">x"])
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let c = cfg_of([
+            "-u", "http://x/FUZZ", "-w", "list",
+            "-mr", "secret", "-mt", ">100", "-fr", "error", "-ft", "<50",
+        ])?
+        assert c.matchers.status is Option.None
+        assert c.matchers.regex is Option.Some(_) && c.matchers.time is Option.Some(_)
+        assert c.filters.regex is Option.Some(_) && c.filters.time is Option.Some(_)
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-mr", "("])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-fr", "["])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-mt", "100"])
+        assert cfg_is_error(["-u", "http://x/FUZZ", "-w", "list", "-ft", ">x"])
+    }
+}
+
+test "raw request file configures method, url, headers, and body" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-raw1")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path: str = std.path.join(std.r#test.TempDir.path(dir), "req.txt")
+        let raw: str = "POST /api/FUZZ HTTP/1.1\r\nHost: example.com:8080\r\nContent-Type: application/json\r\nX-Test: yes\r\nContent-Length: 7\r\n\r\n{\"n\":FUZZ}"
+        std.sys.Fs.write(path, std.bytes.of_str(raw))?
+        let c = cfg_of(["-w", "list", "-request", path.clone(), "-request-proto", "http"])?
+        assert c.method == "POST"
+        assert c.url_template == "http://example.com:8080/api/FUZZ"
+        assert c.body_template == "{\"n\":FUZZ}"
+        assert c.headers.len() == 2u64
+        assert c.headers[0].0 == "Content-Type" && c.headers[1].0 == "X-Test"
+        assert c.recursion == false
+        let c2 = cfg_of(["-w", "list", "-request", path.clone(), "-request-proto", "http", "-H", "X-Add: 1", "-b", "s=2", "-d", "override"])?
+        assert c2.headers.len() == 4u64
+        assert c2.headers[2].0 == "X-Add" && c2.headers[3].0 == "Cookie"
+        assert c2.body_template == "override"
+    }
+}
+
+test "raw request keyword can be in a header and validates errors" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("bfz-raw2")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let hpath: str = std.path.join(std.r#test.TempDir.path(dir), "hdr.txt")
+        std.sys.Fs.write(hpath, std.bytes.of_str("GET /x HTTP/1.1\r\nHost: example.com\r\nX-Key: FUZZ\r\n\r\n"))?
+        let c = cfg_of(["-w", "list", "-request", hpath.clone()])?
+        assert c.method == "GET" && c.url_template == "https://example.com/x"
+        assert c.headers[0].1 == "FUZZ"
+        let npath: str = std.path.join(std.r#test.TempDir.path(dir), "nokw.txt")
+        std.sys.Fs.write(npath, std.bytes.of_str("GET /x HTTP/1.1\r\nHost: example.com\r\n\r\n"))?
+        assert cfg_is_error(["-w", "list", "-request", npath.clone()])
+        assert cfg_is_error(["-w", "list", "-request", npath.clone(), "-u", "http://x/FUZZ"])
+        assert cfg_is_error(["-w", "list", "-request", "/definitely/missing-req"])
+        let badpath: str = std.path.join(std.r#test.TempDir.path(dir), "bad.txt")
+        std.sys.Fs.write(badpath, std.bytes.of_str("GET /FUZZ SMTP\r\nHost: x\r\n\r\n"))?
+        assert cfg_is_error(["-w", "list", "-request", badpath])
+        let rpath: str = std.path.join(std.r#test.TempDir.path(dir), "rec.txt")
+        std.sys.Fs.write(rpath, std.bytes.of_str("GET /a/FUZZ HTTP/1.1\r\nHost: example.com\r\n\r\n"))?
+        let r = cfg_of(["-w", "list", "-request", rpath.clone(), "-recursion"])?
+        assert r.recursion && r.url_template.ends_with("FUZZ")
+    }
+}
+
+test "missing url and request is a config error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert cfg_is_error(["-w", "list"])
+    }
 }

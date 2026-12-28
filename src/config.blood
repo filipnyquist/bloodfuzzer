@@ -84,7 +84,7 @@ priv fn parse_range_opt(opt: Option<str>, flag: str) -> Option<bloodfuzzer.rules
     }
 }
 
-priv fn validate_url(url: str, keyword: str) fails { ConfigError } {
+priv fn validate_url(url: str) fails { ConfigError } {
     let scheme_end: u64 = try {
         url.find("://")?
     } catch {
@@ -119,9 +119,15 @@ priv fn validate_url(url: str, keyword: str) fails { ConfigError } {
     if at >= authority.len() {
         fail ConfigError { message: "URL has no host" }
     }
-    if !url.contains(keyword) {
-        fail ConfigError { message: "URL must contain the keyword '$keyword'" }
+}
+
+priv fn headers_contain(headers: Vec<(str, str)>, keyword: str) -> bool {
+    for i in 0..headers.len() {
+        if headers[i].0.contains(keyword) || headers[i].1.contains(keyword) {
+            return true
+        }
     }
+    false
 }
 
 priv fn is_reserved_header(name: str) -> bool {
@@ -159,7 +165,7 @@ priv fn parse_time_opt(opt: Option<str>, flag: str) -> Option<bloodfuzzer.rules.
 }
 
 /// Validates `a` and builds a `Config` or fails with the first problem.
-pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
+pub fn from_args(a: bloodfuzzer.args.Args) -> Config needs { std.sys.Fs } fails { ConfigError } {
     if a.threads == 0u64 {
         fail ConfigError { message: "-t must be at least 1" }
     }
@@ -167,21 +173,65 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
         fail ConfigError { message: "-timeout must be at least 1 second" }
     }
     let (wordlist_path, keyword): (str, str) = split_wordlist(a.wordlist)?
-    validate_url(a.url, keyword)?
+    let has_request: bool = a.request is Option.Some(_)
+    let has_url: bool = !a.url.is_empty()
+    if has_request && has_url {
+        fail ConfigError { message: "use either -u or -request, not both" }
+    }
+    if !has_request && !has_url {
+        fail ConfigError { message: "provide -u URL or -request FILE" }
+    }
+    let url_template: str = ""
+    let method: str = ""
+    let body_template: str = ""
+    let headers: Vec<(str, str)> = []
+    let raw_keyword_ok: bool = false
+    if a.request is Option.Some { value: req_path } {
+        if req_path.is_empty() {
+            fail ConfigError { message: "-request path is empty" }
+        }
+        let text: str = try {
+            std.sys.Fs.read_text(req_path)?
+        } catch {
+            std.sys.IoError { .. } => fail ConfigError { message: "cannot read request file '$req_path'" },
+            std.Malformed { .. } => fail ConfigError { message: "request file '$req_path' is not valid UTF-8" },
+        }
+        let parsed: bloodfuzzer.raw_request.ParsedRequest = try {
+            bloodfuzzer.raw_request.parse(text, a.request_proto)?
+        } catch {
+            bloodfuzzer.raw_request.ParseError { message } => fail ConfigError { message: "invalid request file: $message" },
+        }
+        url_template = parsed.url
+        validate_url(url_template)?
+        method = parsed.method
+        body_template = if !a.data.is_empty() { a.data.clone() } else { parsed.body.clone() }
+        for i in 0..parsed.headers.len() {
+            headers.push((parsed.headers[i].0.clone(), parsed.headers[i].1.clone()))
+        }
+        raw_keyword_ok = url_template.contains(keyword)
+            || body_template.contains(keyword)
+            || headers_contain(parsed.headers, keyword)
+    } else {
+        url_template = a.url.clone()
+        validate_url(url_template)?
+        if !url_template.contains(keyword) {
+            fail ConfigError { message: "URL must contain the keyword '$keyword'" }
+        }
+        method = match bloodfuzzer.http_types.method_from_str(a.method) {
+            Option.Some { value } => value,
+            Option.None => fail ConfigError { message: "unsupported HTTP method '${a.method}'" },
+        }
+        body_template = a.data.clone()
+    }
     if a.recursion {
-        if !a.url.ends_with(keyword) {
+        if !url_template.ends_with(keyword) {
             fail ConfigError { message: "recursion requires the URL to end with the keyword '$keyword'" }
         }
-        let prefix_len: u64 = a.url.len() - keyword.len()
-        if a.url[0u64..prefix_len].contains(keyword) {
+        let prefix_len: u64 = url_template.len() - keyword.len()
+        if url_template[0u64..prefix_len].contains(keyword) {
             fail ConfigError { message: "recursion supports the keyword only at the end of the URL" }
         }
     }
-    let method: str = match bloodfuzzer.http_types.method_from_str(a.method) {
-        Option.Some(m) => m,
-        Option.None => fail ConfigError { message: "unsupported HTTP method '${a.method}'" },
-    }
-    let headers: Vec<(str, str)> = []
     for i in 0..a.headers.len() {
         let (name, value): (str, str) = try {
             bloodfuzzer.template.parse_header(a.headers[i])?
@@ -191,13 +241,19 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
         if is_reserved_header(name) {
             fail ConfigError { message: "header '$name' is managed by the HTTP client and cannot be set with -H" }
         }
-        if std.text.eq_ignore_ascii_case(name, "Expect") && a.data.is_empty() {
+        if std.text.eq_ignore_ascii_case(name, "Expect") && body_template.is_empty() {
             fail ConfigError { message: "-H 'Expect' requires a request body (-d)" }
         }
         if !http.is_valid_header(name, value) {
             fail ConfigError { message: "invalid header '${a.headers[i]}'" }
         }
         headers.push((name, value))
+    }
+    if has_request && !raw_keyword_ok {
+        let cli_kw: bool = body_template.contains(keyword) || headers_contain(headers, keyword)
+        if !cli_kw {
+            fail ConfigError { message: "request must contain the keyword '$keyword' in its URL, headers, or body" }
+        }
     }
     match a.cookie {
         Option.Some(c) => {
@@ -263,12 +319,12 @@ pub fn from_args(a: bloodfuzzer.args.Args) -> Config fails { ConfigError } {
         calibration_probes.push(a.acc[i].clone())
     }
     Config {
-        url_template: a.url.clone(),
+        url_template,
         wordlist_path,
         keyword,
         method,
         headers,
-        body_template: a.data.clone(),
+        body_template,
         threads: a.threads,
         rate: a.rate,
         timeout_ms: a.timeout * 1_000u64,

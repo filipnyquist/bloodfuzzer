@@ -33,6 +33,8 @@
   and filters the noise automatically.
 - **Recursion** (`-recursion`): follows discovered directories with a configurable depth and
   `default` (directory redirect) or `greedy` (every match) strategy.
+- **Raw request files** (`-request`): replay a saved HTTP request, keeping its method, headers,
+  body, and Host while fuzzing the keyword anywhere in the request.
 - **Real rate control** (`-rate`) and bounded concurrency (`-t`) across all workers.
 - **Matchers and filters** on status, response size, word count, line count, body regex, and
   response duration with ffuf range/operator syntax and `or`/`and` set operators.
@@ -149,6 +151,34 @@ bloodfuzzer -u https://target/FUZZ -w wordlist.txt -recursion -recursion-strateg
   transport, rate limit, matchers/filters, autocalibration baseline, and `-o` report.
 - `position` in results stays a zero-based global request index across recursion passes.
 
+## Raw request files
+
+`-request FILE` loads a raw HTTP/1.x request and fuzzes its keyword anywhere in the request line,
+headers, or body. `-u` is not required (and cannot be combined with `-request`):
+
+```sh
+bloodfuzzer -w wordlist.txt -request saved-request.txt
+bloodfuzzer -w wordlist.txt -request saved-request.txt -request-proto http
+```
+
+```http
+POST /api/FUZZ HTTP/1.1
+Host: api.example.com
+Authorization: Bearer token
+Content-Type: application/json
+
+{"name":"FUZZ"}
+```
+
+- The request method comes from the request line; `-X` is ignored in request-file mode.
+- The `Host` header builds the URL (dropped from sent headers because the HTTP client manages
+  `Host`); `Content-Length` and `Transfer-Encoding` are dropped and computed from the body.
+- `-request-proto` chooses `http` or `https` (default `https`) when the target is origin-form;
+  an absolute request target keeps its own scheme.
+- Extra `-H`, `-b`, and `-d` flags still apply (`-d` replaces the request body). The keyword must
+  appear somewhere in the request URL, headers, or body.
+- Recursion works when the request URL ends with the keyword.
+
 ## MCP server
 
 `bloodfuzzer mcp` runs an MCP stdio server (newline-delimited JSON-RPC 2.0, protocol version
@@ -181,7 +211,7 @@ Supported methods: `initialize`, `server/discover`, `ping`, `notifications/*`, `
 ```
 
 `fuzz` arguments: `url` and `wordlist` (required), plus `method`, `headers`, `cookie`, `data`,
-`threads`, `rate`, `timeout`, `mc/ms/mw/ml/mr/mt`, `fc/fs/fw/fl/fr/ft`, `mmode/fmode`,
+`request`/`request_proto`, `threads`, `rate`, `timeout`, `mc/ms/mw/ml/mr/mt`, `fc/fs/fw/fl/fr/ft`, `mmode/fmode`,
 `autocalibrate`, `acc`, `recursion`, `recursion_depth`, `recursion_strategy`, and `limit` (1–1000,
 default 100). The tool runs synchronously and returns a JSON text payload with
 `schema_version: 1`, exact `stats`, the `calibration` status line, up to `limit` matched `results`
@@ -194,6 +224,8 @@ wordlist failures return a tool result with `isError: true`.
 |---|---|---|
 | `-u URL` | Target URL template containing the keyword | required |
 | `-w FILE[:KEYWORD]` | Wordlist path and optional keyword | required |
+| `-request FILE` | Raw HTTP request file; mutually exclusive with `-u` | none |
+| `-request-proto http\|https` | Protocol for `-request` origin-form targets | `https` |
 | `-X METHOD` | HTTP method (`GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `PATCH`, `OPTIONS`, `CONNECT`, `TRACE`, `QUERY`) | `GET` |
 | `-H 'Name: Value'` | Request header; repeatable | none |
 | `-b COOKIE` | `Cookie` header value | none |
@@ -314,13 +346,13 @@ docs/superpowers/     design specs and implementation plans
 ## Limitations and roadmap
 
 Current v1 limits: worker concurrency caps at 64 (`std.tasks` combinator limit), literal
-substitution only (no encoders), no vhost/param modes, no raw `-request` files, no proxy/auth
-helpers, no multiple-wordlist modes, no per-host calibration (`-ach`) or custom strategy files.
+substitution only (no encoders), no vhost/param modes, no proxy/auth helpers, no
+multiple-wordlist modes, no per-host calibration (`-ach`) or custom strategy files.
 MCP is stdio-only and synchronous (no async jobs, progress notifications, or HTTP transport).
 `pkg/http` dials IPv4 only and has no skip-TLS-verify option in this version. Autocalibration
-(`-ac`/`-acc`), recursion (`-recursion`), regex/time matchers/filters, and the MCP server are
-available now; raw request files, multiple wordlists, and vhost/param modes are the next roadmap
-candidates.
+(`-ac`/`-acc`), recursion (`-recursion`), regex/time matchers/filters, raw request files
+(`-request`), and the MCP server are available now; multiple wordlists and vhost/param modes are
+the next roadmap candidates.
 
 ## Credits
 

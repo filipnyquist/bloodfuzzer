@@ -1,0 +1,32 @@
+namespace bloodfuzzer;
+
+test "raw request parses request line, headers, host, and body" {
+    let raw: str = "POST /api/FUZZ?x=1 HTTP/1.1\r\nHost: example.com:8080\r\nContent-Type: application/json\r\nX-A: one\r\nX-A: two\r\nContent-Length: 7\r\n\r\n{\"n\":1}"
+    let p = raw_request.parse(raw, raw_request.RequestProto.Http)?
+    assert p.method == "POST"
+    assert p.url == "http://example.com:8080/api/FUZZ?x=1"
+    assert p.body == "{\"n\":1}"
+    assert p.headers.len() == 3u64
+    assert p.headers[0].0 == "Content-Type" && p.headers[0].1 == "application/json"
+    assert p.headers[1].0 == "X-A" && p.headers[1].1 == "one"
+    assert p.headers[2].0 == "X-A" && p.headers[2].1 == "two"
+    let h = raw_request.parse("GET /a HTTP/1.1\nHost: x\n\n", raw_request.RequestProto.Https)?
+    assert h.url == "https://x/a" && h.body == "" && h.headers.len() == 0u64
+}
+
+test "raw request accepts absolute target and rejects malformed input" {
+    let abs = raw_request.parse("GET http://other.test/FUZZ HTTP/1.1\r\nHost: ignored\r\n\r\n", raw_request.RequestProto.Https)?
+    assert abs.url == "http://other.test/FUZZ"
+    let cases: Vec<str> = [
+        "",
+        "GET\r\nHost: x\r\n\r\n",
+        "BREW /a HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GET /a SMTP\r\nHost: x\r\n\r\n",
+        "GET /a HTTP/1.1\r\n\r\n",
+        "GET /a HTTP/1.1\r\nHost: x\r\nBadHeader\r\n\r\n",
+        "GET a HTTP/1.1\r\nHost: x\r\n\r\n",
+    ]
+    for raw: str in cases {
+        assert try { let _ = raw_request.parse(raw, raw_request.RequestProto.Http)?; false } catch { raw_request.ParseError { .. } => true }
+    }
+}
